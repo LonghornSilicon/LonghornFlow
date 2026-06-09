@@ -1,0 +1,5 @@
+# "quick" run profile (PLAN.md §6.1): fast, low-effort iteration. Overrides the design layer.
+design:
+  params:
+    effort: low
+    cong_effort: low

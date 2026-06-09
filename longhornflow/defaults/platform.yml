@@ -1,0 +1,6 @@
+# Platform defaults — the lowest-precedence config layer (PLAN.md §6.1).
+# Everything here can be overridden by site / technology / flow / design / profile / --set.
+
+site:
+  executor: local        # local | sge | slurm | lsf | k8s
+  max_parallel_jobs: 4

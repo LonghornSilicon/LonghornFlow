@@ -1,0 +1,7 @@
+# Design template (PLAN.md §6.2). A fragment merged under concrete designs via `extends`.
+# Never validated on its own — it carries only common defaults.
+params:
+  util_target: 0.60
+  clk_period_ns: 10.0
+owners: []
+tags: []

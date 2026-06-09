@@ -1,0 +1,215 @@
+# Default RTL→GDSII flow (PLAN.md §0.2, §4.1, Appendix B) — OpenROAD-style modular engines.
+# Extends the front-end base and adds floorplan → … → tapeout. Each stage maps to one engine;
+# swapping the `adapter` (openroad → innovus/icc2) does not change this DAG.
+extends: _base_pnr.yml
+name: rtl2gds
+abstract: false
+
+stages:
+  floorplan:
+    kind: floorplan
+    adapter: openroad
+    recipe: openroad/floorplan.tcl.j2
+    needs: [synth]
+    resource_class: place.big
+    consumes: [mapped_netlist]
+    produces: [floorplan_def]
+    metrics: [area.total, area.util, area.macro]
+
+  io_place:
+    kind: io_place
+    adapter: openroad
+    recipe: openroad/io_place.tcl.j2
+    needs: [floorplan]
+    resource_class: place.big
+    consumes: [floorplan_def]
+    produces: [floorplan_def]
+
+  pdn:
+    kind: pdn
+    adapter: openroad
+    recipe: openroad/pdn.tcl.j2
+    needs: [io_place]
+    resource_class: place.big
+    consumes: [floorplan_def]
+    produces: [pdn_def]
+    metrics: [ir.static_worst, density.min]
+
+  tapcell:
+    kind: tapcell
+    adapter: openroad
+    recipe: openroad/tapcell.tcl.j2
+    needs: [pdn]
+    resource_class: place.big
+    consumes: [pdn_def]
+    produces: [pdn_def]
+
+  global_place:
+    kind: global_place
+    adapter: openroad
+    recipe: openroad/global_place.tcl.j2
+    needs: [tapcell]
+    resource_class: place.big
+    consumes: [pdn_def, mapped_netlist]
+    produces: [placed_def]
+    metrics: [place.hpwl, place.density, area.util, timing.wns]
+    checks:
+      - {name: density, metric: place.density, op: "<=", value: 0.95, severity: error}
+
+  opt:
+    kind: opt
+    adapter: openroad
+    recipe: openroad/resize.tcl.j2
+    needs: [global_place]
+    resource_class: place.big
+    consumes: [placed_def]
+    produces: [placed_def, placed_netlist]
+    metrics: [timing.wns, area.cell]
+
+  detail_place:
+    kind: detail_place
+    adapter: openroad
+    recipe: openroad/detail_place.tcl.j2
+    needs: [opt]
+    resource_class: place.big
+    consumes: [placed_def]
+    produces: [placed_def]
+    metrics: [place.displacement, place.legalized, timing.wns]
+
+  cts:
+    kind: cts
+    adapter: openroad
+    recipe: openroad/cts.tcl.j2
+    needs: [detail_place]
+    resource_class: place.big
+    consumes: [placed_def]
+    produces: [cts_def]
+    metrics: [cts.skew, cts.latency, cts.buffers, cts.clock_power, timing.wns, timing.whs]
+
+  global_route:
+    kind: global_route
+    adapter: openroad
+    recipe: openroad/global_route.tcl.j2
+    needs: [cts]
+    resource_class: place.big
+    consumes: [cts_def]
+    produces: [routed_def]
+    metrics: [route.overflow_h, route.overflow_v, route.wirelength]
+
+  detail_route:
+    kind: detail_route
+    adapter: openroad
+    recipe: openroad/detail_route.tcl.j2
+    needs: [global_route]
+    resource_class: place.big
+    consumes: [routed_def]
+    produces: [routed_def, routed_netlist, spef]
+    metrics: [route.drc_count, route.wirelength, route.vias, timing.wns]
+    checks:
+      - {name: routing_drc, metric: route.drc_count, op: "==", value: 0, severity: error}
+
+  antenna:
+    kind: antenna
+    adapter: openroad
+    recipe: openroad/antenna.tcl.j2
+    needs: [detail_route]
+    resource_class: place.big
+    consumes: [routed_def]
+    produces: [routed_def]
+    metrics: [antenna.violations]
+
+  fill:
+    kind: fill
+    adapter: openroad
+    recipe: openroad/fill.tcl.j2
+    needs: [antenna]
+    resource_class: place.big
+    consumes: [routed_def]
+    produces: [gds]
+    metrics: [density.min, density.max]
+
+  extract:
+    kind: extract
+    adapter: openroad
+    recipe: openroad/extract.tcl.j2
+    needs: [fill]
+    resource_class: signoff.big
+    consumes: [routed_def]
+    produces: [spef]
+    metrics: [route.wirelength]
+
+  sta_signoff:
+    kind: sta
+    adapter: opensta
+    recipe: opensta/sta.tcl.j2
+    needs: [extract]
+    resource_class: signoff.big
+    consumes: [routed_netlist, spef, sdc]
+    produces: [timing_report]
+    metrics: [timing.wns, timing.tns, timing.whs, timing.failing_endpoints, sta.mcmm_wns]
+    checks:
+      - {name: setup, metric: timing.wns, op: ">=", value: 0.0, severity: error}
+      - {name: hold,  metric: timing.whs, op: ">=", value: 0.0, severity: error}
+
+  ir_drop:
+    kind: ir
+    adapter: openroad
+    recipe: openroad/ir_drop.tcl.j2
+    needs: [extract]
+    resource_class: signoff.big
+    consumes: [routed_def, spef]
+    produces: [ir_map]
+    metrics: [ir.static_worst, ir.dynamic_worst]
+
+  em_analysis:
+    kind: em
+    adapter: openroad
+    recipe: openroad/em.tcl.j2
+    optional: true
+    needs: [extract]
+    resource_class: signoff.big
+    consumes: [routed_def, spef]
+    metrics: [em.violations]
+
+  drc:
+    kind: pv
+    adapter: klayout
+    recipe: klayout/drc.j2
+    needs: [fill]
+    resource_class: signoff.big
+    consumes: [gds]
+    produces: [drc_report]
+    metrics: [drc.violations]
+    checks:
+      - {name: drc_clean, metric: drc.violations, op: "==", value: 0, severity: error}
+
+  lvs:
+    kind: pv
+    adapter: netgen
+    recipe: netgen/lvs.j2
+    needs: [fill]
+    resource_class: signoff.big
+    consumes: [gds, routed_netlist]
+    produces: [lvs_report]
+    metrics: [lvs.clean]
+    checks:
+      - {name: lvs_clean, metric: lvs.clean, op: "==", value: true, severity: error}
+
+  eco:
+    kind: eco
+    adapter: openroad
+    recipe: openroad/eco.tcl.j2
+    optional: true
+    needs: [sta_signoff]
+    resource_class: place.big
+    consumes: [timing_report, routed_def]
+    produces: [routed_def]
+
+  tapeout:
+    kind: tapeout
+    adapter: klayout
+    recipe: klayout/tapeout.j2
+    needs: [fill, drc, lvs, sta_signoff]
+    resource_class: pv.huge
+    consumes: [gds, drc_report, lvs_report, timing_report]
+    produces: [gds]

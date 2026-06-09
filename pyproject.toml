@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "longhornflow"
+version = "0.1.0"
+description = "An open, production-grade physical-design platform: RTL → GDSII → tapeout, built from modular OpenROAD-style engines with one CLI, reproducible runs, and tool/PDK abstraction."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "LonghornFlow contributors" }]
+keywords = ["eda", "asic", "physical-design", "openroad", "rtl2gds", "vlsi", "cad"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+  "Programming Language :: Python :: 3 :: Only",
+  "License :: OSI Approved :: MIT License",
+]
+dependencies = [
+  "pydantic>=2.5",
+  "pyyaml>=6.0",
+  "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "pytest-cov>=4.1", "ruff>=0.4", "mypy>=1.8"]
+web = ["fastapi>=0.110", "uvicorn>=0.29"]
+
+[project.scripts]
+lhsflow = "longhornflow.cli.__main__:main"
+
+# Adapter plugins register here (empty in M0; populated as engines land).
+[project.entry-points."longhornflow.adapters"]
+
+[project.urls]
+Homepage = "https://github.com/LonghornSilicon/LonghornFlow"
+Repository = "https://github.com/LonghornSilicon/LonghornFlow"
+
+[tool.hatch.build.targets.wheel]
+packages = ["longhornflow"]
+
+[tool.hatch.build.targets.sdist]
+# Keep published source lean: ship the package + bundled example data only.
+include = [
+  "longhornflow",
+  "flows",
+  "tech",
+  "designs",
+  "profiles",
+  "site",
+  "README.md",
+  "PLAN.md",
+  "LICENSE",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

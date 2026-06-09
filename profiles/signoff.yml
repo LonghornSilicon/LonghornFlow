@@ -1,0 +1,5 @@
+# "signoff" run profile (PLAN.md §6.1): high-effort, full MCMM. Overrides the design layer.
+design:
+  params:
+    effort: high
+    cong_effort: high

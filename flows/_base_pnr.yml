@@ -1,0 +1,35 @@
+# Abstract base flow (PLAN.md §6.2): front-end stages shared by concrete flows.
+# Concrete flows `extends: _base_pnr.yml` and add the physical-design engines.
+name: _base_pnr
+abstract: true
+
+stages:
+  import:
+    kind: import
+    adapter: core
+    resource_class: report.small
+    produces: [rtl_filelist]
+
+  lint:
+    kind: lint
+    adapter: verilator
+    needs: [import]
+    resource_class: synth.med
+    consumes: [rtl_filelist]
+
+  cdc:
+    kind: cdc
+    adapter: spyglass
+    optional: true
+    needs: [import]
+    resource_class: synth.med
+    consumes: [rtl_filelist]
+
+  synth:
+    kind: synth
+    adapter: yosys
+    needs: [import]
+    resource_class: synth.med
+    consumes: [rtl_filelist]
+    produces: [mapped_netlist]
+    metrics: [area.cell, area.instances, timing.wns, power.total]

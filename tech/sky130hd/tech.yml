@@ -1,0 +1,32 @@
+# Technology / PDK abstraction (PLAN.md §3.7). Open SkyWater sky130 high-density.
+# Paths use ${PDK_ROOT}; `available` resolves false until the PDK is installed, at which point the
+# same flow runs unchanged. `fallback` names an alternate open tech for bring-up.
+name: sky130hd
+node_nm: 130
+foundry: skywater
+fallback: nangate45
+
+pdk_root: "${PDK_ROOT}/sky130A"
+tech_lef: "${PDK_ROOT}/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"
+lefs:
+  - "${PDK_ROOT}/sky130A/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef"
+track_def: "${PDK_ROOT}/sky130A/libs.tech/openroad/tracks.info"
+drc_rules: "${PDK_ROOT}/sky130A/libs.tech/klayout/drc/sky130A.drc"
+lvs_rules: "${PDK_ROOT}/sky130A/libs.tech/klayout/lvs/sky130A.lvs"
+map_file: "${PDK_ROOT}/sky130A/libs.tech/openroad/sky130hd.map"
+layer_map: "${PDK_ROOT}/sky130A/libs.tech/klayout/sky130A.lyt"
+
+liberty:
+  tt_025C_1v80: "${PDK_ROOT}/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+  ss_100C_1v60: "${PDK_ROOT}/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ss_100C_1v60.lib"
+  ff_n40C_1v95: "${PDK_ROOT}/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ff_n40C_1v95.lib"
+
+corners:
+  - {name: tt_025C_1v80, process: tt, voltage: 1.80, temp: 25,  rc_corner: typical, libs: [tt_025C_1v80]}
+  - {name: ss_100C_1v60, process: ss, voltage: 1.60, temp: 100, rc_corner: cworst,  libs: [ss_100C_1v60]}
+  - {name: ff_n40C_1v95, process: ff, voltage: 1.95, temp: -40, rc_corner: rcbest,  libs: [ff_n40C_1v95]}
+
+units:
+  time: ns
+  capacitance: pF
+  distance_microns: 1000

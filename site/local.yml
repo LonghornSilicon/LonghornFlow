@@ -1,0 +1,7 @@
+# Site/cluster configuration (PLAN.md §6.1, §7). This `local` site targets a single workstation
+# with the open-source toolchain. A cluster site would set executor: sge|slurm and queue details.
+executor: local
+work_root: "{{ workspace }}/work"
+queue: null
+module_pins: {}
+license_server: null

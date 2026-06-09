@@ -1,0 +1,40 @@
+# ── Tests are intentionally not published (kept local-only per project policy) ──
+tests/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ── Python build / cache artifacts ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+*.so
+
+# ── Virtual environments ──
+.venv/
+venv/
+env/
+.python-version
+
+# ── Type/lint caches ──
+.mypy_cache/
+.ruff_cache/
+.dmypy.json
+
+# ── Flow run-area output (regenerable; never source) ──
+runs/
+work/
+*.db
+*.sqlite
+*.sqlite3
+.lhsflow/
+
+# ── Editor / OS noise ──
+.DS_Store
+.idea/
+.vscode/
+*.swp

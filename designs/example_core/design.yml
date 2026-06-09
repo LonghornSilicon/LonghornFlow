@@ -1,0 +1,24 @@
+# Example design (PLAN.md §6.2) — a small synthesizable block targeting the open sky130hd PDK.
+extends: ../_template.yml
+name: example_core
+top_module: example_core
+technology: sky130hd
+flow: rtl2gds
+
+rtl_sources:
+  - {glob: "rtl/*.v", lang: verilog}
+
+constraints:
+  sdc:
+    - {file: constraints/func.sdc, mode: func}
+
+params:
+  clk_period_ns: 10.0
+  util_target: 0.65
+
+default_scenarios:
+  - tt_025C_1v80.func.setup
+  - ss_100C_1v60.func.setup
+
+owners: [example]
+tags: [demo, opensource]
