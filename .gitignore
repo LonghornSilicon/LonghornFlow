@@ -1,5 +1,4 @@
-# ── Tests are intentionally not published (kept local-only per project policy) ──
-tests/
+# ── Test caches (the tests/ suite itself ships so `pytest` works on a fresh clone) ──
 .pytest_cache/
 .coverage
 coverage.xml
