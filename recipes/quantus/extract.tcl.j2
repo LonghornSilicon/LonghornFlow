@@ -1,0 +1,17 @@
+{# recipes/quantus/extract.tcl.j2 — Quantus QRC standalone extraction → signoff SPEF #}
+input_db -type def -design_file {{ inputs.routed_def }}
+input_db -type lef {% for lef in lefs %}-lef_file {{ lef }} {% endfor %}
+
+{% for corner, qrc in tech.qrc.items() -%}
+process_technology -technology_corner {{ corner }} -technology_file {{ qrc }}
+{% endfor -%}
+
+extract -selection all -type rc_coupled
+extraction_setup -max_fracture_length infinite -net_name_space layout
+
+output_db -type spef -hierarchy_delimiter / -output_file {{ outputs.spef }}
+
+log_file -dump_options true -file_name logs/quantus.log
+report_summary -file reports/extract.rpt
+# Canonical-metric summary lines (parsed by the quantus adapter).
+# Total extracted net length : <um> / Nets extracted : <n> are appended by report_summary.

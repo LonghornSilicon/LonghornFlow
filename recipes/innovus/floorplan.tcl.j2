@@ -1,0 +1,19 @@
+{# recipes/innovus/floorplan.tcl.j2 — init_design + create_floorplan #}
+{% import "innovus/_lib.j2" as lib with context %}
+set_multi_cpu_usage -local_cpu {{ threads }}
+
+read_physical -lef { {{ lefs | join(' ') }} }
+read_netlist {{ inputs.mapped_netlist }} -top {{ top }}
+{% if sdc %}read_sdc {{ sdc }}{% endif %}
+init_design
+
+create_floorplan \
+    -core_density_target {{ params.util_target | default(0.65) }} \
+    -aspect_ratio {{ params.aspect_ratio | default(1.0) }} \
+    -core_margins_by die -die_size_by_io_height max
+
+{{ lib.area_summary() }}
+
+write_def {{ outputs.floorplan_def }}
+write_db {{ ckpt_dir }}/{{ design }}.floorplan.db
+exit

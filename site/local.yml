@@ -1,7 +1,22 @@
-# Site/cluster configuration (PLAN.md §6.1, §7). This `local` site targets a single workstation
-# with the open-source toolchain. A cluster site would set executor: sge|slurm and queue details.
+# Site/cluster configuration (PLAN.md §6.1, §7). This `local` site targets a single machine —
+# e.g. an interactive Cadence compute node (`qsh`). A cluster site would set executor: sge|slurm,
+# queue details, and the chamber's module pins.
 executor: local
 work_root: "{{ workspace }}/work"
 queue: null
-module_pins: {}
 license_server: null
+
+# Pinned tool versions (three-level leaves matched to one release family — PLAN.md §5.3).
+module_pins:
+  genus: genus/211/21.18.000
+  innovus: innovus/211/21.18.000
+  tempus: ssv/251/25.12.000
+  quantus: ssv/251/25.12.000
+  voltus: ssv/251/25.12.000
+  pegasus: pegasus/232/23.24.000
+
+# When a stage's Cadence binary is not on PATH, run the stage as an *explicit* mock instead of
+# failing — exercises the full render→run→parse→publish pipeline off-chamber. Recorded in
+# provenance as tool_version=mock(<pin>) and surfaced by the CLI; never silent. Set false on
+# any site with real tools.
+mock_missing_tools: true

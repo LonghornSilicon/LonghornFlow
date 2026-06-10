@@ -1,0 +1,22 @@
+{# recipes/innovus/detail_route.tcl.j2 — NanoRoute detail routing + post-route checks #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.routed_def) }}
+
+set_db route_design_with_timing_driven true
+set_db route_design_detail_post_route_spread_wire true
+route_design
+
+check_drc -limit 1000 > reports/drc_route.rpt
+report_route > reports/route.rpt
+set fh [open reports/route.rpt a]
+puts $fh "Total wire length : [format %.1f [get_db route_total_wirelength]] um"
+puts $fh "Total via count : [get_db route_total_via_count]"
+puts $fh "Verify DRC violations : [get_db route_drc_violation_count]"
+close $fh
+{{ lib.timing_summary() }}
+
+write_def {{ outputs.routed_def }}
+write_netlist {{ outputs.routed_netlist }}
+write_parasitics -spef_file {{ outputs.spef }}
+write_db {{ ckpt_dir }}/{{ design }}.detail_route.db
+exit

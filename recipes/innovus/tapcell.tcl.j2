@@ -1,0 +1,15 @@
+{# recipes/innovus/tapcell.tcl.j2 — well taps + endcaps #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.pdn_def) }}
+
+{% if params.endcap_cell is defined -%}
+add_endcaps -prefix ENDCAP -left_edge {{ params.endcap_cell }} -right_edge {{ params.endcap_cell }}
+{%- endif %}
+add_well_taps -cell {{ params.tap_cell | default('FILL1') }} \
+    -cell_interval {{ params.tap_interval | default(25.0) }} -in_row_offset 12.5
+
+check_filler > reports/tapcell.rpt
+
+write_def {{ outputs.pdn_def }}
+write_db {{ ckpt_dir }}/{{ design }}.tapcell.db
+exit

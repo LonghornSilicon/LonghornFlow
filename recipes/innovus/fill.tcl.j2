@@ -1,0 +1,20 @@
+{# recipes/innovus/fill.tcl.j2 — filler/decap + metal fill, then GDS stream-out #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.routed_def) }}
+
+add_fillers -base_cells { {{ params.filler_cells | default('FILL1 FILL2 FILL4 FILL8') }} }
+{% if params.metal_fill | default(true) -%}
+add_metal_fill -layers { {{ params.fill_layers | default('M1 M2 M3 M4 M5 M6') }} }
+{%- endif %}
+
+verify_density > reports/density_native.rpt
+set fh [open reports/density.rpt w]
+puts $fh "Min metal density : [format %.4f [get_db verify_density_min]]"
+puts $fh "Max metal density : [format %.4f [get_db verify_density_max]]"
+close $fh
+
+write_stream {{ outputs.gds }} \
+    {% if tech.map_file %}-map_file {{ tech.map_file }} \
+    {% endif %}-mode ALL
+write_db {{ ckpt_dir }}/{{ design }}.fill.db
+exit

@@ -1,9 +1,9 @@
 # LonghornFlow — Implementation Plan
 
-**An open, production-grade physical-design platform: RTL → GDSII → tapeout, built from modular OpenROAD-style engines, driven by one CLI, with reproducible runs, dependency tracking, distributed execution, and tool/PDK abstraction.**
+**A Cadence-native, production-grade physical-design platform: RTL → GDSII → tapeout, built from modular per-engine adapters over the Cadence digital-implementation and signoff toolchain (Genus, Innovus, Tempus/Quantus/Voltus, Pegasus, plus Stratus/Xcelium/Verisium), driven by one CLI, with reproducible runs, dependency tracking, distributed execution, and PDK abstraction — matched to a shared hosted Cadence chamber.**
 
 Status: design document (no code yet). This `PLAN.md` is the master spec the implementation tracks against.
-Scope: a **general** CAD framework for physical design. It is tool-agnostic and design-agnostic — nothing in it is specific to any one chip, block, or process node.
+Scope: a **general** CAD framework for physical design. It is design-agnostic — nothing in it is specific to any one chip, block, or process node — but it commits to the **Cadence** toolchain end to end. Non-Cadence (open-source / Synopsys / Siemens) engines are an explicit non-goal (§16.1).
 CLI binary: **`lhsflow`**. Python package: **`longhornflow`**. Config root: **`flow.yml`**.
 
 ---
@@ -12,13 +12,13 @@ CLI binary: **`lhsflow`**. Python package: **`longhornflow`**. Config root: **`f
 
 ### 0.1 The problem
 
-Physical design (RTL→GDSII) is a long pipeline of specialized engines — synthesis, floorplanning, power planning, placement, CTS, routing, optimization, extraction, signoff timing/IR/EM, DRC/LVS, ECO, tapeout. In practice teams stitch these together with ad-hoc Makefiles and per-tool Tcl scripts. That works for one block on one node, but it does not scale: there is no dependency tracking, no incremental rebuild, no checkpoint/resume, no canonical metrics, no reproducibility guarantee, and no way to swap one vendor's placer for another's without rewriting the flow.
+Physical design (RTL→GDSII) is a long pipeline of specialized engines — synthesis, floorplanning, power planning, placement, CTS, routing, optimization, extraction, signoff timing/IR/EM, DRC/LVS, ECO, tapeout. In practice teams stitch these together with ad-hoc Makefiles and per-tool Tcl scripts. That works for one block on one node, but it does not scale: there is no dependency tracking, no incremental rebuild, no checkpoint/resume, no canonical metrics, no reproducibility guarantee, and no clean separation between the *flow* and the *tool commands* that implement each step.
 
-LonghornFlow is the orchestration platform that fixes this. It treats **the flow as a portable asset and each tool as a replaceable vendor**, exactly the way OpenROAD/OpenLane treat physical design as a sequence of composable engines, and the way large industrial flows (Apple iFlow, and the internal flows at Intel/NVIDIA, plus Cadence/Synopsys reference flows) treat QoR as a first-class, dashboarded, regression-gated quantity.
+LonghornFlow is the orchestration platform that fixes this. It treats **the flow as a portable asset and each engine as a versioned, swappable Cadence tool**, the way large industrial flows (Apple iFlow, and the internal flows at Intel/NVIDIA, plus the Cadence digital full-flow reference) treat QoR as a first-class, dashboarded, regression-gated quantity. It is designed from day one to run on a **shared hosted Cadence environment**: autofs-mounted tools, module-pinned versions, scarce per-feature licenses, NFS-home-only run areas, and NDA-gated PDKs.
 
-### 0.2 OpenROAD-style modular engines (the core mental model)
+### 0.2 Modular per-engine implementation (the core mental model)
 
-LonghornFlow is organized the way OpenROAD is: **each physical-design component is its own engine** with a narrow, well-defined contract (consume these artifacts, produce those, emit these metrics). The orchestrator sequences engines; it never embeds tool commands. An "engine" is the unit a `ToolAdapter` (§5) implements for a given vendor.
+LonghornFlow is organized so that **each physical-design component is its own engine** with a narrow, well-defined contract (consume these artifacts, produce those, emit these metrics). The orchestrator sequences engines; it never embeds tool commands. An "engine" is the unit a `ToolAdapter` (§5) implements over a Cadence tool.
 
 ```
                      LonghornFlow physical-design engine pipeline
@@ -28,56 +28,59 @@ LonghornFlow is organized the way OpenROAD is: **each physical-design component 
    │  antenna_repair → fill → extract → sta_signoff → ir_drop → em →            │
    │  drc → lvs → eco* → tapeout                                                 │
    └──────────────────────────────────────────────────────────────────────────┘
-   Each box = one engine. OpenROAD provides native engines (RePlAce global
-   placement, OpenDP detailed placement, TritonCTS, FastRoute global route,
-   TritonRoute detailed route, resizer, OpenRCX extract, OpenSTA, PSM IR-drop).
-   Commercial adapters (Innovus/ICC2/PrimeTime/Tempus/Calibre) plug into the
-   SAME engine slots. The flow DAG does not change when the engine changes.
+   Each box = one engine, implemented over a Cadence tool. Genus provides synth;
+   Innovus provides floorplan / PDN / placement / CCOpt CTS / NanoRoute / opt /
+   antenna / fill; Quantus provides extraction; Tempus provides signoff STA;
+   Voltus provides IR/EM/power; Pegasus provides DRC/LVS/fill/merge. An optional
+   Stratus HLS front-end emits the RTL. The flow DAG does not change when a tool
+   version changes (genus/211 ↔ genus/251); only the adapter's module pin does.
 ```
 
-Mapping to the canonical OpenROAD command surface (so adapter authors have a concrete reference):
+Mapping each engine to the canonical Cadence command surface (so recipe authors have a concrete reference):
 
-| LonghornFlow engine | OpenROAD-native command(s) | Commercial equivalent (example) |
+| LonghornFlow engine | Cadence tool | Representative command(s) |
 |---|---|---|
-| `floorplan` | `initialize_floorplan` | `innovus: floorPlan` / `icc2: initialize_floorplan` |
-| `io_place` | `place_pins` | `editPin` / `place_pins` |
-| `pdn` | `pdngen` | `addStripe`/`sroute` / `create_pg_*` |
-| `tapcell` | `tapcell` | `addWellTap` / `add_tap_cells` |
-| `global_place` | `global_placement` (RePlAce) | `place_opt` / `place_opt_design` |
-| `resize`/`opt` | `repair_design`, `repair_timing` (resizer) | `optDesign` / `place_opt -optimize` |
-| `detail_place` | `detailed_placement` (OpenDP) | `refinePlace` / `legalize_placement` |
-| `cts` | `clock_tree_synthesis` (TritonCTS) | `ccopt_design` / `clock_opt` |
-| `global_route` | `global_route` (FastRoute) | `routeDesign -globalDetail` |
-| `detail_route` | `detailed_route` (TritonRoute) | `routeDesign` / `route_auto` |
-| `antenna_repair` | `repair_antennas` | native antenna fix |
-| `extract` | `extract_parasitics` (OpenRCX) | `quantus` / `starrc` |
-| `sta_signoff` | OpenSTA `report_checks` | `tempus` / `primetime` |
-| `ir_drop` | `analyze_power_grid` (PSM) | `voltus` / `redhawk-SC` |
-| `drc`/`lvs` | KLayout / Magic / Netgen | `pegasus` / `calibre` / `icv` |
+| `hls` (optional) | Stratus HLS | `define_hls_module`, `define_hls_config`, `cynth <cfg>` |
+| `synth` | Genus | `read_hdl` / `elaborate` / `syn_generic` / `syn_map` / `syn_opt` |
+| `floorplan` | Innovus | `init_design` / `create_floorplan` |
+| `io_place` | Innovus | `place_pin` / `edit_pin` |
+| `pdn` | Innovus | `create_pg_grid` / `add_stripes` / `route_special` |
+| `tapcell` | Innovus | `add_well_tap` / `add_endcap` |
+| `global_place` | Innovus | `place_opt_design` |
+| `resize`/`opt` | Innovus | `opt_design -pre_cts | -post_cts | -post_route` |
+| `detail_place` | Innovus | `refine_placement` |
+| `cts` | Innovus | `ccopt_design` (CCOpt) |
+| `global_route` | Innovus | `route_design -global_detail` (NanoRoute) |
+| `detail_route` | Innovus | `route_design` (NanoRoute) |
+| `antenna_repair` | Innovus | NanoRoute antenna repair |
+| `extract` | Quantus | QRC extraction → SPEF |
+| `sta_signoff` | Tempus | `read_timing` / `report_timing` |
+| `ir_drop` | Voltus | power-grid IR / EM analysis |
+| `drc`/`lvs` | Pegasus | `pegasus -drc` / `pegasus -lvs` |
 
 ### 0.3 Non-negotiable design principles
 
-1. **Declarative flow, imperative tools.** The *what/when/order* is data (a YAML DAG). The *how* (Tcl / OpenROAD-Python / tool commands) lives in versioned recipe templates. Order is never hardcoded in Python.
+1. **Declarative flow, imperative tools.** The *what/when/order* is data (a YAML DAG). The *how* (Cadence Tcl: Genus / Innovus Stylus Common UI / Tempus / Voltus / Pegasus RSF) lives in versioned recipe templates. Order is never hardcoded in Python.
 2. **Everything is content-addressed and provenance-stamped.** A stage's identity = hash(inputs + config + recipe + tool-version + tech). This is what makes "incremental rebuild" and "reproducible" the *same* mechanism (§10).
 3. **The artifact store is the source of truth; the database is an index.** The DB is fully rebuildable by re-scanning on-disk manifests. Nothing lives only in the DB.
-4. **Tool-agnostic core, tool-specific edges.** The orchestrator runs an OpenROAD flow and an Innovus flow with the *same* command and the *same* DAG — only the adapter changes.
+4. **Single-vendor by design, swappable by version.** The orchestrator never embeds Cadence Tcl — the *how* lives in recipes — so the same DAG drives Genus synth and Innovus PnR, and a tool can be re-pinned across the Cadence release family (e.g. `genus/211/21.18.000` ↔ `genus/251/25.14`) by a data change with no flow change.
 5. **Run from any stage to any stage.** `--from`/`--to`/`--stage`/`--resume` are the core execution model, not conveniences. Any contiguous sub-range of the pipeline is independently runnable given a valid upstream checkpoint (§10).
 6. **Per-stage QoR is always extractable.** Every engine emits a canonical `MetricSet`; `lhsflow metrics --stage <stage>` returns QoR for any stage of any run, live or historical (§11).
 7. **No silent nondeterminism.** Seeds, thread counts, tool versions, and host class are captured and pinned. A "PASS" that isn't reproducible is a defect.
-8. **Open core, vendor plugins.** The OpenROAD/Yosys path is the default, license-free reference flow, so the platform is fully usable (and CI-able) with zero commercial licenses; commercial adapters are drop-in.
+8. **Chamber-native by default.** The platform targets a shared hosted Cadence environment as a first-class deployment: autofs tool mounts resolved by load-then-test, module-pinned versions, scarce per-feature licenses (brokered, not crashed on), NFS-home-only run areas, and NDA-gated PDKs that flip in by a data change.
 
 ### 0.4 Glossary
 
-- **Design** — a top-level block under implementation. Has RTL, constraints, a target tech.
+- **Design** — a top-level block under implementation. Has RTL (or HLS C++), constraints, a target tech.
 - **Flow** — an ordered DAG of stages (e.g., `rtl2gds`). A design selects a flow.
-- **Stage / engine** — one atomic physical-design component (`global_place`, `cts`). Maps to one or more tool invocations via a recipe.
+- **Stage / engine** — one atomic physical-design component (`global_place`, `cts`). Maps to one or more Cadence-tool invocations via a recipe.
 - **Step** — an optional sub-unit inside a stage (e.g., `route.global`, `route.detail`).
 - **Run** — one execution of a flow (or a sub-range) for a design at a config. Identified by a `run-id`.
-- **Scenario** — an MCMM (corner × mode) view used for analysis/optimization.
-- **Checkpoint** — a restorable design-state snapshot at a stage boundary (DB + DEF/Verilog/SDC/SPEF + metrics + provenance).
-- **Recipe** — the templated tool script(s) implementing a stage for a given adapter.
-- **Adapter** — a plugin that drives one tool (OpenROAD, Innovus, ICC2, …).
-- **Workspace** — the run-area root (`$LHS_WORK`).
+- **Scenario** — an MCMM (corner × mode) view used for analysis/optimization (Cadence MMMC).
+- **Checkpoint** — a restorable design-state snapshot at a stage boundary (Cadence DB + DEF/Verilog/SDC/SPEF + metrics + provenance).
+- **Recipe** — the templated Cadence Tcl script(s) implementing a stage for a given adapter.
+- **Adapter** — a plugin that drives one Cadence tool (Genus, Innovus, Tempus, …).
+- **Workspace** — the run-area root (`$LHS_WORK`, NFS-home-backed).
 
 ---
 
@@ -101,7 +104,7 @@ Mapping to the canonical OpenROAD command surface (so adapter authors have a con
 │  └────────────────┘  └────────────────┘  └──────┬────────┘  └───────────────┘  │
 │  ┌────────────────┐  ┌────────────────┐         │      ┌──────────────────┐    │
 │  │ Tech/PDK Layer │  │ MCMM/Scenario  │         │      │ Metrics Collector│    │
-│  │ (abstraction)  │  │ Manager        │         │      │ + Reporter (QoR) │    │
+│  │ (abstraction)  │  │ Manager (MMMC) │         │      │ + Reporter (QoR) │    │
 │  └────────────────┘  └────────────────┘         │      └──────────────────┘    │
 └─────────────────────────────────────────────────│─────────────────────────────┘
                                                    │ dispatches StageJob
@@ -111,9 +114,9 @@ Mapping to the canonical OpenROAD command surface (so adapter authors have a con
 │   Executor API ──► [ LocalExecutor │ SGEExecutor │ SlurmExecutor │ LSF │ k8s ] │
 │        │                                                                        │
 │        ▼                                                                        │
-│   Adapter Runtime ──► Engine Adapter Plugin (OpenROAD│Innovus│ICC2│Yosys│…)     │
-│        │                 - renders recipe template → tool script                │
-│        │                 - loads pinned tool version                            │
+│   Adapter Runtime ──► Engine Adapter Plugin (Genus│Innovus│Tempus│Quantus│…)   │
+│        │                 - renders recipe template → Cadence Tcl script         │
+│        │                 - module-loads the pinned tool version (autofs)        │
 │        │                 - runs engine, streams logs, parses metrics, writes ckpt│
 └────────┼───────────────────────────────────────────────────────────────────────┘
          ▼
@@ -133,13 +136,13 @@ Mapping to the canonical OpenROAD command surface (so adapter authors have a con
 | C2 | **Flow Compiler** | `core.flow` | Turn flow + design into a concrete, validated stage DAG (`FlowGraph`) |
 | C3 | **Flow Manager** | `core.manager` | Orchestrate: topological scheduling, state machine, retries, resume |
 | C4 | **Provenance/Incremental Engine** | `core.provenance` | Compute stage fingerprints; decide stale vs cached; build run signatures |
-| C5 | **Tech/PDK Layer** | `core.tech` | Abstract PDK files (LEF/LIB/QRC/tech-LEF/map/rules) behind a stable interface |
-| C6 | **MCMM/Scenario Manager** | `core.mcmm` | Define corners/modes; assemble analysis views; drive multi-scenario optimization |
+| C5 | **Tech/PDK Layer** | `core.tech` | Abstract PDK files (LEF/LIB/QRC-tech/map/Pegasus rules) behind a stable interface |
+| C6 | **MCMM/Scenario Manager** | `core.mcmm` | Define corners/modes; assemble Cadence MMMC views; drive multi-scenario optimization |
 | C7 | **Executor API + backends** | `exec.executor` | Submit jobs to local/SGE/Slurm/LSF/k8s; track, stream, reap |
-| C8 | **Adapter Runtime + plugins** | `adapters.*` | Drive a specific engine/tool: render recipe, load module, run, parse |
+| C8 | **Adapter Runtime + plugins** | `adapters.*` | Drive a specific engine/tool: render recipe, module-load, run, parse |
 | C9 | **Artifact Store** | `store.artifacts` | Content-addressed storage, run dirs, release contract, checkpoints |
 | C10 | **Metadata DB** | `store.db` | Index of designs/runs/stages/metrics/checkpoints |
-| C11 | **Metrics Collector/Reporter** | `core.metrics` | Normalize tool metrics into a canonical schema; emit QoR reports & diffs |
+| C11 | **Metrics Collector/Reporter** | `core.metrics` | Normalize Cadence reports into a canonical schema; emit QoR reports & diffs |
 | C12 | **Logging/Debug subsystem** | `core.obs` | Structured logs, per-stage log capture, debug bundles |
 | C13 | **CLI** | `cli` | `lhsflow` argument surface |
 | C14 | **Python SDK** | `sdk` | Programmatic API mirroring the CLI |
@@ -192,7 +195,7 @@ The terminal state is also projected to an on-disk `STATUS` file (`PASSED|FAILED
 - **Topological wave scheduling.** Independent DAG nodes run in parallel waves. MCMM analysis stages (per-corner STA/IR/EM) fan out as sibling nodes and join at a `merge` node.
 - **Resource-class aware.** Each stage declares a `resource_class` (e.g., `place.big` = 16 threads/64 GB). The manager maps classes → executor queues.
 - **Backpressure.** `max_parallel_jobs` / `max_parallel_per_design` throttle submission so a large MCMM fan-out doesn't exhaust the license pool or the farm.
-- **License-aware gating.** Before submitting, the manager consults the License Broker (§7.5): a saturated feature holds the stage in `READY` (a queue wait) rather than failing.
+- **License-aware gating.** Before submitting, the manager consults the License Broker (§7.5): a saturated feature (`Genus_Synthesis`, `Innovus_Impl`, `Tempus_TA`, …) holds the stage in `READY` (a queue wait) rather than failing.
 - **Failure policy** per stage: `abort` (default for blocking PD stages), `continue` (for non-blocking analysis), `retry: {max, backoff}`. A `FAILED` blocking stage marks transitive descendants `BLOCKED`.
 - **Idempotent + interruptible.** Killing `lhsflow` never corrupts state: intent is persisted before submit; orphaned jobs are reconciled on the next invocation (`lhsflow reconcile`).
 
@@ -218,8 +221,8 @@ class FlowManager:
 
     def _submit(self, stage, run) -> StageJob:
         ctx     = StageContext.build(stage, run, self.cfg, self.tech, self.scenarios)
-        adapter = AdapterRegistry.get(stage.adapter)     # e.g. "openroad"
-        recipe  = adapter.render(ctx)                    # templated script on disk
+        adapter = AdapterRegistry.get(stage.adapter)     # e.g. "innovus"
+        recipe  = adapter.render(ctx)                    # templated Cadence Tcl on disk
         return self.executor.submit(StageJob(ctx, recipe, adapter, stage.resource_class))
 ```
 
@@ -239,12 +242,13 @@ IncrementalEngine.fingerprint(global_place,cfg) → 0xA1B2…
   └─ cache hit in store?  ── yes ──► CACHED, restore release artifacts, DONE
    │ no (stale)
    ▼
-StageContext.build  ← pulls release/<d>.floorplan.def, tech LEF/LIB, MCMM views, SDC
-Adapter("openroad").render(ctx) → runs/<run-id>/global_place/scripts/gp.tcl
-Executor.submit(job)            → run global_placement (RePlAce), stream → logs/openroad.log
+StageContext.build  ← pulls release/<d>.floorplan.def, tech LEF/LIB, MMMC views, SDC
+Adapter("innovus").render(ctx) → runs/<run-id>/global_place/scripts/gp.tcl
+Executor.submit(job)           → module load innovus/<pin>; innovus -stylus -no_gui
+                                 -files gp.tcl, stream → logs/innovus.log
    │  engine finishes rc=0
-Adapter.parse(reports)          → MetricSet{ util, hpwl, overflow, wns_est, … }
-Adapter.checkpoint()            → runs/<run-id>/global_place/checkpoint/cpu_core.gp.odb(+def)
+Adapter.parse(reports)          → MetricSet{ util, hpwl, density, wns_est, … }
+Adapter.checkpoint()            → runs/<run-id>/global_place/checkpoint/cpu_core.place.db(+def)
 Store.publish_release()         → release/cpu_core.placed_global.def + MANIFEST append
 Store.finalize()                → STATUS=PASSED; DB stage row; per-stage metrics rows
    ▼
@@ -264,6 +268,7 @@ class Design(BaseModel):
     name: str                       # primary key, [a-z0-9_]+
     top_module: str
     rtl_sources: list[SourceSpec]   # files/globs/filelists + language + defines
+    hls_sources: list[SourceSpec]   # optional C++/SystemC for the Stratus front-end
     constraints: ConstraintSet      # SDC/UPF refs (§3.6)
     technology: str                 # FK → Technology.name
     flow: str                       # FK → Flow.name
@@ -291,7 +296,7 @@ class StageDef(BaseModel):
     produces: list[ArtifactKind]
     resource_class: str
     scenarios: ScenarioSelector
-    gates: list[Gate]               # require_pdk, require_license("invs"), ...
+    gates: list[Gate]               # require_pdk, require_license("Innovus_Impl"), ...
     checks: list[QoRCheck]          # pass/fail predicates on metrics
     metrics: list[MetricKey]        # the canonical QoR keys this stage MUST emit
     policy: FailurePolicy
@@ -324,7 +329,7 @@ class StageInstance(BaseModel):
     cached_from: str | None
     rundir: Path
     started_utc: datetime | None; ended_utc: datetime | None; rc: int | None
-    tool: ToolInvocation            # adapter, version pin, host, threads, seed
+    tool: ToolInvocation            # adapter, module pin, host, threads, seed
     metrics: MetricSet              # the per-stage QoR
     artifacts: list[ArtifactRef]
     checkpoint: CheckpointRef | None
@@ -334,7 +339,7 @@ class StageInstance(BaseModel):
 
 ### 3.5 Metrics (canonical, tool-independent)
 
-The single most valuable normalization in the system: it makes `--compare`, the dashboard, and `lhsflow metrics` tool-agnostic. Every adapter maps its native report into these keys; the core never sees vendor terms.
+The single most valuable normalization in the system: it makes `--compare`, the dashboard, and `lhsflow metrics` uniform across tools and tool versions. Every adapter maps its native Cadence report into these keys; the core never sees vendor-report terms.
 
 ```python
 class MetricSet(BaseModel):
@@ -347,13 +352,14 @@ class Metric(BaseModel):
     value: float | int | str
     unit: str                       # "ns","um2","mW","count","%"
     direction: Direction            # HIGHER_BETTER | LOWER_BETTER | INFORMATIONAL
-    source: str                     # "openroad:report_checks" provenance
+    source: str                     # "tempus:report_timing" provenance
 ```
 
 **Canonical metric catalog (excerpt).**
 
 | Domain | Canonical keys |
 |---|---|
+| HLS | `hls.latency`, `hls.ii`, `hls.area_est`, `hls.fmax_est` |
 | Timing | `timing.wns`, `timing.tns`, `timing.whs`, `timing.ths`, `timing.failing_endpoints`, `timing.fmax` |
 | Area/util | `area.cell`, `area.total`, `area.util`, `area.instances`, `area.macro` |
 | Power | `power.total`, `power.dynamic`, `power.leakage`, `power.switching` |
@@ -364,7 +370,7 @@ class Metric(BaseModel):
 | Signoff | `ir.static_worst`, `ir.dynamic_worst`, `em.violations`, `sta.mcmm_wns` |
 | Flow health | `flow.wall_sec`, `flow.cpu_sec`, `flow.peak_rss_gb`, `flow.license_wait_sec` |
 
-### 3.6 Constraints & MCMM (Scenario)
+### 3.6 Constraints & MCMM (Scenario / MMMC)
 
 ```python
 class ConstraintSet(BaseModel):
@@ -377,13 +383,14 @@ class Corner(BaseModel):            # PVT + RC
     name: str                       # "ss_0p72_125c_cworst"
     process: str; voltage: float; temp: float
     rc_corner: str                  # "cworst" | "rcbest" | ...
-    libs: list[str]; qrc_tech: str
+    libs: list[str]; qrc_tech: str  # Liberty + Quantus QRC tech
+                                    # (assembled into a Cadence MMMC view)
 
 class Mode(BaseModel):
     name: str                       # "func" | "scan" | "lowpower"
     sdc: SdcRef; active_clocks: list[str]
 
-class Scenario(BaseModel):          # MCMM view = corner × mode + analysis
+class Scenario(BaseModel):          # MMMC view = corner × mode + analysis
     name: str                       # "func.ss125.setup"
     corner: str; mode: str
     analysis: AnalysisType          # SETUP | HOLD | POWER | EM | IR
@@ -394,21 +401,21 @@ class Scenario(BaseModel):          # MCMM view = corner × mode + analysis
 
 ```python
 class Technology(BaseModel):
-    name: str                       # "sky130hd", "asap7", "nangate45", ...
+    name: str                       # "gpdk045", "advgpdk", "tsmc_n16ffc", ...
     node_nm: int; foundry: str
-    pdk_root: Path                  # resolved at runtime
+    pdk_root: Path                  # resolved at runtime (/process/hosted/...)
     tech_lef: Path; lefs: list[Path]
-    liberty: dict[str, Path]        # corner-name → .lib/.db
-    qrc: dict[str, Path]            # rc-corner → extraction tech
-    drc_rules: Path; lvs_rules: Path
-    map_file: Path; layer_map: Path
+    liberty: dict[str, Path]        # corner-name → .lib/.lib.gz
+    qrc: dict[str, Path]            # rc-corner → Quantus QRC tech
+    drc_rules: Path; lvs_rules: Path  # Pegasus rule decks
+    map_file: Path; layer_map: Path   # GDS stream-out map
     fill_rules: Path | None; track_def: Path
     units: TechUnits
     available: bool                 # resolved by preflight (path readable / NDA-gated)
     fallback: str | None            # alternate tech if primary unreadable
 ```
 
-`available` + `fallback` let the flow stay runnable on an open PDK (sky130/asap7/nangate45) while a restricted/NDA foundry PDK is unavailable, flipping to the real node by a data change with no code change.
+`available` + `fallback` let the flow stay runnable on the Cadence Generic PDK (`gpdk045`, or `advgpdk` = `cds_ff_mpt` for a FinFET-class vehicle) while a restricted/NDA foundry PDK (`tsmc_n16ffc`) is unavailable, flipping to the real node by a data change with no code change at PDK delivery.
 
 ### 3.8 Checkpoint
 
@@ -417,15 +424,15 @@ class Checkpoint(BaseModel):
     id: str                         # "<design>.<stage>.<run-id>"
     design: str; stage: str; run_id: str
     fingerprint: str
-    db_format: DbFormat             # OPENROAD_ODB | INNOVUS_ENC | ICC2_NDM | DEF_ONLY
-    primary: ArtifactRef            # restorable DB (.odb/.enc/.dat)
+    db_format: DbFormat             # GENUS_DB | INNOVUS_DB | DEF_ONLY
+    primary: ArtifactRef            # restorable Cadence DB (.db dir)
     exchange: list[ArtifactRef]     # neutral exchange: DEF + Verilog + SDC + SPEF
-    tool_version: str               # must match to restore natively
+    tool_version: str               # must match family to restore natively
     parent: str | None
     created_utc: datetime
 ```
 
-**Rule:** a checkpoint's `tool_version` is part of its identity. Native DB restore requires a matching tool family; cross-tool/cross-version handoff always uses the **neutral exchange** set (DEF + Verilog + SDC + SPEF). Checkpoints are an optimization; the neutral exchange in `release/` is the guarantee (§10.3).
+**Rule:** a checkpoint's `tool_version` is part of its identity. Native DB restore requires a matching Cadence release family (Genus and Innovus on the *same* family share database format); cross-family/version handoff always uses the **neutral exchange** set (DEF + Verilog + SDC + SPEF). Checkpoints are an optimization; the neutral exchange in `release/` is the guarantee (§10.3).
 
 ### 3.9 ER overview
 
@@ -444,10 +451,10 @@ Flow 1───* StageDef         Run *───? Run (parent_run lineage)
 
 LonghornFlow distinguishes the **stage DAG** (static, from the Flow) from the **artifact DAG** (dynamic, what was actually produced/consumed). The stage DAG schedules; the artifact DAG validates and powers incremental rebuild.
 
-**Default `rtl2gds` stage DAG (OpenROAD-style granularity):**
+**Default `rtl2gds` stage DAG (per-engine granularity; optional `hls` front-end):**
 
 ```
- import → lint → cdc/rdc → synth → floorplan → io_place → pdn → tapcell →
+ hls* → import → lint → cdc/rdc → synth → floorplan → io_place → pdn → tapcell →
                                                                     │
         ┌───────────────────────────────────────────────────────────┘
         ▼
@@ -467,7 +474,7 @@ LonghornFlow distinguishes the **stage DAG** (static, from the Flow) from the **
                                               tapeout (gds merge, seal, fill, signoff manifest)
 ```
 
-Signoff analyses are **parallel siblings** that all depend on `extract`/`fill` and feed the `eco` decision node — the natural MCMM fan-out/fan-in the manager schedules in waves.
+`hls` (Stratus) is optional — designs that begin at RTL skip it. Signoff analyses are **parallel siblings** that all depend on `extract`/`fill` and feed the `eco` decision node — the natural MCMM fan-out/fan-in the manager schedules in waves.
 
 ### 4.2 Edge semantics
 
@@ -510,25 +517,25 @@ Validation is **fail-fast at compile time**, before any tool launches: a `consum
 
 ### 5.1 The adapter contract
 
-Every tool integration is a plugin implementing `ToolAdapter`, discovered via Python entry points (`longhornflow.adapters`). An adapter implements one or more **engines** (PD components) for a vendor.
+Every Cadence-tool integration is a plugin implementing `ToolAdapter`, discovered via Python entry points (`longhornflow.adapters`). An adapter implements one or more **engines** (PD components) over a tool.
 
 ```python
 class ToolAdapter(ABC):
-    name: str                          # "openroad"
-    tool_family: ToolFamily            # PNR | SYNTH | STA | SIM | PV | EXTRACT | POWER
+    name: str                          # "innovus"
+    tool_family: ToolFamily            # HLS | SYNTH | PNR | STA | SIM | PV | EXTRACT | POWER
     supported_stages: set[StageKind]
     db_format: DbFormat
 
     @abstractmethod
     def capabilities(self) -> AdapterCaps: ...      # stages/MCMM/eco supported; compile-time gating
     @abstractmethod
-    def module_spec(self, tech) -> ModuleSpec: ...  # pinned tool version(s)
+    def module_spec(self, tech) -> ModuleSpec: ...  # pinned module (e.g. innovus/211/21.18.000)
     @abstractmethod
-    def render(self, ctx) -> RenderedRecipe: ...    # Jinja render → concrete script in run dir
+    def render(self, ctx) -> RenderedRecipe: ...    # Jinja render → concrete Tcl in run dir
     @abstractmethod
     def command(self, ctx, recipe) -> list[str]: ...# argv to launch the engine
     @abstractmethod
-    def parse_metrics(self, rundir) -> MetricSet: ...# vendor reports → canonical MetricSet (powers QoR)
+    def parse_metrics(self, rundir) -> MetricSet: ...# Cadence reports → canonical MetricSet (powers QoR)
     @abstractmethod
     def make_checkpoint(self, rundir) -> Checkpoint: ...
     @abstractmethod
@@ -538,51 +545,47 @@ class ToolAdapter(ABC):
 
 ### 5.2 Recipe templates
 
-Recipes are **Jinja2 templates rendering native tool script** (Tcl for Innovus/ICC2/PrimeTime/OpenROAD-Tcl, Python for OpenROAD-Python). They live in `recipes/<adapter>/<stage>.<ext>.j2`, are versioned, and receive a sandboxed context. The template owns the tool commands; the adapter owns invocation + parsing.
+Recipes are **Jinja2 templates rendering native Cadence Tcl** (Genus / Innovus Stylus Common UI / Tempus / Voltus Tcl, Pegasus RSF, Stratus Tcl). They live in `recipes/<adapter>/<stage>.<ext>.j2`, are versioned, and receive a sandboxed context. The template owns the tool commands; the adapter owns invocation + parsing.
 
 ```tcl
-{# recipes/openroad/global_place.tcl.j2 #}
+{# recipes/innovus/global_place.tcl.j2  —  Innovus Stylus Common UI #}
 read_db {{ ckpt.pdn.primary }}
-global_placement -density {{ ctx.params.util_target | default(0.7) }} \
-                 -routability_driven -timing_driven
-estimate_parasitics -placement
-report_worst_slack > reports/timing.rpt
-report_design_area > reports/area.rpt
-write_db {{ ctx.checkpoint_dir }}/{{ design }}.gp.odb
+set_db place_global_uniform_density true
+place_opt_design -no_clock_opt \
+                 -target_density {{ ctx.params.util_target | default(0.7) }}
+report_timing  -nworst 10 > reports/timing.rpt
+report_area                > reports/area.rpt
+write_db {{ ctx.checkpoint_dir }}/{{ design }}.place.db
 ```
 
 ### 5.3 Adapter / engine matrix (initial targets)
 
-| Adapter | Family | Engines covered | Checkpoint fmt | Priority |
-|---|---|---|---|---|
-| `openroad` | PNR | floorplan, io_place, pdn, tapcell, global_place, resize/opt, detail_place, cts, global_route, detail_route, antenna, fill, extract(OpenRCX), ir_drop(PSM) | ODB | **P0 (reference flow)** |
-| `opensta` | STA | sta_signoff | — | **P0** |
-| `yosys` | SYNTH | synth | Verilog | **P0** |
-| `klayout`/`magic`/`netgen` | PV | drc, lvs, fill, gds-merge | GDS | **P0** |
-| `openlane2` | META | full rtl2gds wrap (import existing) | mixed | P1 |
-| `genus` | SYNTH | synth | DDC/Verilog | P1 |
-| `innovus` | PNR | floorplan→route, opt, eco | `.enc` | P1 |
-| `tempus` | STA | sta_signoff, eco-sta | — | P2 |
-| `voltus` | POWER | ir_drop, em, power | — | P2 |
-| `quantus` | EXTRACT | extraction (SPEF) | SPEF | P2 |
-| `pegasus` | PV | drc, lvs, fill | — | P2 |
-| `dc` | SYNTH | synth | DDC | P2 |
-| `icc2` | PNR | floorplan→route | NDM | P2 |
-| `primetime` | STA | sta_signoff | — | P2 |
-| `starrc` | EXTRACT | extraction | SPEF | P2 |
-| `calibre` | PV | drc, lvs | — | P2 |
-| `spyglass`/`vc_lp` | LINT/CDC | lint, cdc/rdc | — | P2 |
-| `xcelium`/`verilator` | SIM | gate-sim, eco verify | — | P3 |
+| Adapter | Family | Engines covered | Checkpoint fmt | Module pin (chamber) | Priority |
+|---|---|---|---|---|---|
+| `genus` | SYNTH | synth (+lint via HAL) | GENUS_DB / Verilog | `genus/211/21.18.000` | **P0 (reference flow)** |
+| `innovus` | PNR | floorplan, io_place, pdn, tapcell, global_place, resize/opt, detail_place, cts (CCOpt), global_route, detail_route, antenna, fill, eco | INNOVUS_DB (`.db`) | `innovus/211/21.18.000` | **P0 (reference flow)** |
+| `tempus` | STA | sta_signoff, eco-sta (SSV) | — | `ssv/251/25.12.000` | P1 |
+| `quantus` | EXTRACT | extraction → SPEF (QRC/SSV) | SPEF | `ssv/251/25.12.000` | P1 |
+| `voltus` | POWER | ir_drop, em, power (SSV) | — | `ssv/251/25.12.000` | P1 |
+| `pegasus` | PV | drc, lvs, fill, gds-merge | GDS | `pegasus/232/23.24.000` | P1 |
+| `xcelium` | SIM | rtl-sim, gate-sim, eco-verify (`xrun`) | — | `xcelium/2403/24.03.005` | P1 |
+| `verisium` | DEBUG | waveform debug (SimVision fallback) | — | `verisiumdebug/2403/24.03.001` | P2 |
+| `stratus` | HLS | hls (C++/SystemC → Verilog) | Verilog | `stratus/2201/22.01.009` | P2 |
+| `conformal` | LEC | logical equivalence (post-synth, post-eco) | — | (catalog) | P2 |
+| `jaspergold` | FV/CDC | cdc/rdc, formal Superlint, property | — | (catalog) | P3 |
+| `virtuoso` | CUSTOM | custom/analog layout integration | OA | (catalog) | P3 |
 
-**P0 = a complete, license-free OpenROAD/Yosys/KLayout reference flow.** The platform is demonstrably useful with P0 alone; every commercial tool is drop-in into the same engine slots.
+**P0 = a complete Cadence `Genus → Innovus` rtl2gds reference flow** on the shared chamber; signoff (`Tempus`/`Quantus`/`Voltus`/`Pegasus`) is P1. The platform is demonstrably useful with P0 alone; each signoff/verification engine drops into the same engine slots.
+
+**Module pins (load-bearing).** Pins are **three-level leaves** matched to a single Cadence release family, for two reasons: reproducibility (locks the version against silent default drift across nodes/time) and **matched DB format** (Genus and Innovus on the *same* family share database format — so `genus/211/21.18.000` + `innovus/211/21.18.000` avoid a cross-version DB handoff). Pins are overridable per-design and per-site (§6.1); a project that needs a newer family flips both Genus and Innovus together.
 
 ### 5.4 Adapter selection
 
-Adapter for a stage is resolved by precedence: **CLI `--adapter` > design config > flow StageDef default > tech default**. One design can run `synth` on `yosys` and another on `genus`, or swap `openroad` detail-route for `innovus`, with no flow change.
+Adapter (and module pin) for a stage is resolved by precedence: **CLI `--adapter`/`--set <stage>.module=…` > design config > flow StageDef default > tech default**. One design can pin `synth` to `genus/211` and another to `genus/251`, or run `detail_route` on `innovus/211` vs `innovus/251`, with no flow change — the swap is a version-family data change, not a code change.
 
 ### 5.5 Cross-tool exchange (the interoperability spine)
 
-When adjacent stages use different vendors (e.g., `yosys` synth → `innovus` PNR, or `openroad` route → `calibre` DRC), handoff goes through **neutral exchange artifacts** in `release/`: Verilog netlist, DEF, SDC, SPEF, LEF, GDS, UPF. Native DB checkpoints (`.odb`/`.enc`/`.ndm`) are only used for *same-tool* resume.
+When adjacent stages cross a tool or release-family boundary (e.g., `genus` synth → `innovus` PNR, or `innovus` route → `pegasus` DRC, or a version-family drift mid-run), handoff goes through **neutral exchange artifacts** in `release/`: Verilog netlist, DEF, SDC, SPEF, LEF, GDS, UPF. Native Cadence DB checkpoints (`.db`) are only used for *same-family* resume.
 
 ---
 
@@ -611,8 +614,8 @@ When adjacent stages use different vendors (e.g., `yosys` synth → `innovus` PN
 extends: flows/_base_pnr.yml
 stages:
   global_place:
-    adapter: openroad
-    recipe: openroad/global_place.tcl.j2
+    adapter: innovus
+    recipe: innovus/global_place.tcl.j2
     needs: [pdn]
     resource_class: place.big
     metrics: [place.hpwl, place.density, area.util, timing.wns]   # required QoR keys
@@ -626,7 +629,7 @@ stages:
 extends: designs/_template.yml
 name: cpu_core
 top_module: cpu_core
-technology: sky130hd
+technology: gpdk045
 flow: rtl2gds
 rtl_sources: [{glob: "rtl/**/*.sv", lang: systemverilog, defines: [SYNTHESIS]}]
 params: {clk_period_ns: 5.0, util_target: 0.65}
@@ -641,7 +644,7 @@ default_scenarios: [func.tt.setup, func.ff.hold]
 
 - Unknown keys → error (no silent typos), with `--allow-unknown` escape hatch.
 - The fully-resolved, post-Jinja config is serialized into the run dir (`runs/<run-id>/resolved-config.yml`); its hash is the `config_hash` in provenance.
-- **No environment leakage:** the Jinja context is an explicit allowlist (paths, params, scenarios). `os.environ` is not exposed except via declared `env_passthrough` keys.
+- **No environment leakage:** the Jinja context is an explicit allowlist (paths, params, scenarios). `os.environ` is not exposed except via declared `env_passthrough` keys (e.g. `CDS_LIC_FILE`, `LM_LICENSE_FILE`).
 
 ---
 
@@ -659,11 +662,11 @@ class Executor(ABC):
     def reconcile(self, run) -> list[JobResult]: ...   # recover orphans
 ```
 
-Backends: `LocalExecutor` (subprocess; dev/laptop + OpenROAD), `SGEExecutor`, `SlurmExecutor`, `LSFExecutor`, `K8sExecutor` (containerized open tools). The core never knows which is active.
+Backends: `LocalExecutor` (subprocess; an interactive Cadence compute node via `qsh`), `SGEExecutor` (the chamber default), `SlurmExecutor`, `LSFExecutor`, `K8sExecutor` (licensed Cadence container images where a site provides them). The core never knows which is active.
 
 ### 7.2 Shared-cluster realities (handled generically)
 
-Shared EDA clusters commonly: (a) install tools on compute nodes via an automount that only resolves after the tool's module is loaded; (b) use a login shell whose `module` function does not propagate into batch subshells; (c) provide only NFS-home as reliable cross-node writable space; (d) meter licenses by feature with scarce counts; (e) have heterogeneous nodes where some lack a given tool. The `SGEExecutor`/`SlurmExecutor` wrapper script handles all of these:
+Shared hosted Cadence chambers commonly: (a) install tools on compute nodes via an **autofs automount** that only resolves `/apps/<TOOL>` after the tool's module is loaded and PATH is touched; (b) use a login (csh) shell whose `module` function does not propagate into batch subshells; (c) provide only NFS-home as reliable cross-node writable space (no `/rscratch/$USER`, no `/projects/<group>`); (d) meter Cadence licenses by feature with scarce counts; (e) have heterogeneous nodes where some lack a given tool's autofs map. The `SGEExecutor`/`SlurmExecutor` wrapper script handles all of these:
 
 ```python
 class SGEExecutor(Executor):
@@ -677,38 +680,38 @@ class SGEExecutor(Executor):
         return JobHandle(self._qsub(qsub))
 ```
 
-The `_wrapper` script: re-bootstraps `module` in the batch shell (`source $MODULESHOME/init/bash`), does a **load-then-test** availability check (`module load <pin>` → `command -v <binary>`) to trigger the automount before launch, falls back to a different node when a node lacks the tool, and falls back `work_root → /tmp/$USER` when NFS-home is unwritable.
+The `_wrapper` script: re-bootstraps `module` in the batch shell (`source $MODULESHOME/init/bash`), does a **load-then-test** availability check (`module load <pin>` → `command -v <binary>`) to trigger the autofs automount before launch, falls back to a different node when a node lacks the tool's map, and falls back `work_root → /tmp/$USER` when NFS-home is unwritable.
 
 ### 7.3 Resource classes → queue mapping
 
 | Resource class | Threads | Mem | Typical stages |
 |---|---|---|---|
 | `report.small` | 1 | 4 G | report, metrics, diff |
-| `synth.med` | 8 | 32 G | synth, lint, cdc |
-| `place.big` | 16 | 64 G | global_place, detail_place, cts, route, opt |
-| `signoff.big` | 16 | 96 G | sta, ir, em, drc, lvs |
-| `pv.huge` | 32 | 256 G | full-chip DRC/LVS, GDS merge |
+| `synth.med` | 8 | 32 G | synth (Genus), lint, cdc |
+| `place.big` | 16 | 64 G | global_place, detail_place, cts, route, opt (Innovus) |
+| `signoff.big` | 16 | 96 G | sta (Tempus), ir/em (Voltus), drc/lvs (Pegasus) |
+| `pv.huge` | 32 | 256 G | full-chip DRC/LVS (Pegasus), GDS merge |
 
 ### 7.4 Parallelism model
 
 - **Inter-stage:** wave scheduling (independent DAG nodes in parallel).
 - **MCMM fan-out:** N scenarios → N parallel signoff jobs → join (dominant farm load).
 - **Regression fan-out:** M designs × K configs → M·K independent runs (§16).
-- **Intra-stage:** tool multithreading matched to the SGE slot count, so requested slots and tool threads agree (a common silent inefficiency in hand-rolled flows).
+- **Intra-stage:** tool multithreading (Innovus/Tempus `set_multi_cpu_usage`, Pegasus `-control`) matched to the SGE slot count, so requested slots and tool threads agree (a common silent inefficiency in hand-rolled flows).
 
 ### 7.5 License Broker
 
 ```python
 class LicenseBroker:
     def acquire(self, feature, qty, timeout_s) -> LicenseLease: ...
-    def status(self) -> dict[str, FeatureStat]:   # parses `lmstat -a -c $LIC_FILE`
+    def status(self) -> dict[str, FeatureStat]:   # parses `lmstat -a -c $CDS_LIC_FILE`
 ```
 
-Holds stages in `READY` (queue wait) when a feature is saturated, instead of failing — turning license contention from a crash into backpressure.
+Holds stages in `READY` (queue wait) when a Cadence feature (`Innovus_Impl`, `Tempus_TA`, `Pegasus_PV`, …) is saturated, instead of failing — turning license contention from a crash into backpressure.
 
-### 7.6 Containerization (open-tool path)
+### 7.6 Tool provisioning (autofs / module path)
 
-OpenROAD/Yosys/KLayout/Magic/Netgen run in pinned OCI images (`K8sExecutor` or local Docker/Apptainer). Commercial tools run via cluster executors against site installs. The platform treats both uniformly behind `Executor`.
+Cadence tools resolve from autofs `/apps/<TOOL>` via `module load <pin>`; the SGE/Slurm wrapper triggers the automount with the **load-then-test** check (§7.2) before launch, so a cold mount never reads as "tool not installed." A `K8sExecutor` runs the same module-pinned tools from licensed Cadence container images where a site provides them. The platform treats both uniformly behind `Executor`.
 
 ---
 
@@ -717,23 +720,24 @@ OpenROAD/Yosys/KLayout/Magic/Netgen run in pinned OCI images (`K8sExecutor` or l
 ### 8.1 Storage layout
 
 ```
-$LHS_WORK/                                  (run-area root; outside any git mirror)
+$LHS_WORK/                                  (run-area root; NFS-home-backed; outside any git mirror)
 └── <design>/                               cpu_core/
     ├── <stage>/                            global_place/
     │   ├── <run-id>/                       20260609-141233-a1b2c3/
     │   │   ├── scripts/gp.tcl              rendered recipe (provenance)
     │   │   ├── resolved-config.yml         frozen config (provenance)
-    │   │   ├── logs/openroad.log, sched.out
-    │   │   ├── reports/*.rpt               native reports
+    │   │   ├── logs/innovus.log, sched.out
+    │   │   ├── reports/*.rpt               native Cadence reports
     │   │   ├── metrics.json                canonical MetricSet (per-stage QoR)
-    │   │   ├── checkpoint/cpu_core.gp.odb(+def,v,sdc,spef)
+    │   │   ├── checkpoint/cpu_core.place.db(+def,v,sdc,spef)
     │   │   ├── MANIFEST                     this run's artifact provenance (append)
     │   │   └── STATUS                       PASSED|FAILED + UTC + rc
     │   ├── latest -> <run-id>              newest run symlink
     │   └── best   -> <run-id>              best-QoR run symlink
     ├── release/                            cross-stage handoff contract
-    │   ├── cpu_core.mapped.v               synth → place
-    │   ├── cpu_core.placed.def             place → cts
+    │   ├── cpu_core.hls.v                  stratus → genus  (when HLS front-end is used)
+    │   ├── cpu_core.mapped.v               genus  → innovus
+    │   ├── cpu_core.placed.def             place  → cts
     │   ├── cpu_core.routed.{def,v,spef,gds}
     │   ├── cpu_core.signoff.sdc
     │   └── MANIFEST                        UTC, tool, run-id, git-sha, fingerprint per artifact
@@ -741,7 +745,7 @@ $LHS_WORK/                                  (run-area root; outside any git mirr
         └── sha256/ab/cd/<hash>             immutable; run dirs/release symlink into here
 ```
 
-**Content-addressed store (CAS):** large artifacts (GDS, DEF, `.lib`) are stored once by content hash and referenced by symlink/hardlink from run dirs and `release/`, making parametric sweeps and ECO iterations cheap.
+**Content-addressed store (CAS):** large artifacts (GDS, DEF, `.lib`) are stored once by content hash and referenced by symlink/hardlink from run dirs and `release/`, making parametric sweeps and ECO iterations cheap. **run-id** = UTC `YYYYMMDD-HHMMSS-<shorthash>`; batch runs never clobber prior runs (reproducibility + sweeps); the `release/` contract decouples a messy run from the current-good artifact — the next stage reads from `release/`, never from a sibling's run dir.
 
 ### 8.2 Metadata DB schema (SQLite dev → Postgres team)
 
@@ -792,7 +796,7 @@ CREATE TABLE fingerprint_cache (fingerprint TEXT PRIMARY KEY, stage TEXT, design
   kind: GDS
   sha256: 9f86d0818...
   produced_by: {stage: detail_route, run_id: 20260609-141233-a1b2c3}
-  tool: {adapter: openroad, version: openroad-2.0_14820}
+  tool: {adapter: innovus, version: innovus/211/21.18.000}
   git_sha: e924bbc
   fingerprint: 0xA1B2C3D4
   utc: 2026-06-09T14:55:01Z
@@ -807,7 +811,7 @@ CREATE TABLE fingerprint_cache (fingerprint TEXT PRIMARY KEY, stage TEXT, design
 | Plane | Location | Format | Consumer |
 |---|---|---|---|
 | **Structured event log** | DB + `runs/<run-id>/events.jsonl` | JSONL | dashboard, `lhsflow trace`, postmortem |
-| **Tool-native log** | `runs/<run-id>/<stage>/logs/<tool>.log` | vendor text | engineers, `--report`, adapter parsers |
+| **Tool-native log** | `runs/<run-id>/<stage>/logs/<tool>.log` | Cadence text | engineers, `--report`, adapter parsers |
 | **Flat cross-run log** | `$LHS_LOGS/<tool>.<design>.<stage>.<utc>.log` | line-tail | `tail -f` across all runs |
 
 ### 9.2 Reproducibility: the provenance bundle
@@ -817,22 +821,22 @@ class Provenance(BaseModel):
     fingerprint: str
     inputs: dict[ArtifactKind, str]   # consumed artifact → sha256
     config_hash: str; recipe_hash: str
-    tool: ToolInvocation              # adapter + exact version pin + binary path
-    env: dict[str, str]               # allowlisted env (THREADS, SEED, LM paths)
+    tool: ToolInvocation              # adapter + exact module pin + binary path
+    env: dict[str, str]               # allowlisted env (THREADS, SEED, CDS_LIC_FILE)
     seed: int                         # RNG seed pinned (placement/CTS determinism)
     host_class: str; flow_sha: str; design_git_sha: str
     started_utc: datetime; wall_sec: float
 ```
 
-**Guarantee:** `lhsflow reproduce <run-id> --stage detail_route` re-renders the recipe from captured config+template, re-pins the exact tool version, re-seeds, and re-runs. An output-hash mismatch is a *reported defect* (`reproduce` exits nonzero with a diff), making nondeterminism visible.
+**Guarantee:** `lhsflow reproduce <run-id> --stage detail_route` re-renders the recipe from captured config+template, re-pins the exact module version, re-seeds, and re-runs. An output-hash mismatch is a *reported defect* (`reproduce` exits nonzero with a diff), making nondeterminism visible.
 
 ### 9.3 Debug bundles
 
-On any `FAILED` stage, the platform auto-assembles `runs/<run-id>/<stage>/debug-bundle.tgz`: rendered recipe, tool-log tail, scheduler out/err, resolved config, env snapshot, last-checkpoint pointer, parsed partial metrics. One artifact to attach to a ticket.
+On any `FAILED` stage, the platform auto-assembles `runs/<run-id>/<stage>/debug-bundle.tgz`: rendered recipe, Cadence-log tail, scheduler out/err, resolved config, env snapshot, last-checkpoint pointer, parsed partial metrics. One artifact to attach to a ticket.
 
 ### 9.4 `lhsflow doctor` (preflight)
 
-Autofs-aware tool availability (`module load` then `command -v`), node-class detection (login vs compute), `$DISPLAY`/X11 check, license `lmstat` probe, PDK readability, work-area writability fallback detection, DB connectivity. Runs automatically before any flow and on demand.
+Autofs-aware tool availability (`module load <pin>` then `command -v <binary>`), node-class detection (login vs compute), `$DISPLAY`/X11 check, Cadence license `lmstat` probe, PDK readability, work-area writability fallback detection, DB connectivity. Runs automatically before any flow and on demand. Mirrors the chamber's `chamber-diagnose` conventions: load-then-test, not pre-load `command -v` (which always fails before the autofs trigger).
 
 ---
 
@@ -847,7 +851,7 @@ fingerprint(stage) = H(
     H(consumed_artifacts)        # upstream outputs' content hashes
   ⊕ config_hash(stage subtree)   # only the config keys this stage reads
   ⊕ recipe_hash                  # rendered template
-  ⊕ tool_version_pin
+  ⊕ tool_version_pin             # module pin (e.g. innovus/211/21.18.000)
   ⊕ tech_fingerprint             # PDK file hashes for views this stage uses
   ⊕ scenario_set_hash )
 ```
@@ -876,12 +880,12 @@ lhsflow run --design cpu_core --resume detail_route
      valid = file exists AND tool_version family matches AND its fingerprint still equals
              the recomputed upstream fingerprint.
   3. Nearest valid checkpoint = global_route → restore it, schedule detail_route→(targets).
-  4. If no valid NATIVE checkpoint (tool family drifted) → fall back to neutral exchange
+  4. If no valid NATIVE checkpoint (Cadence family drifted) → fall back to neutral exchange
      (DEF+v+SDC+SPEF from release/) and re-init the tool DB from those.
   5. If neither → error with the minimal --from the user must supply.
 ```
 
-Step 4 is the key robustness property: a checkpoint that can't be restored natively still resumes via the tool-neutral `release/` artifacts. **Checkpoints are an optimization; the release contract is the guarantee.**
+Step 4 is the key robustness property: a checkpoint that can't be restored natively (e.g. `innovus/211` DB against an `innovus/251` binary) still resumes via the tool-neutral `release/` artifacts. **Checkpoints are an optimization; the release contract is the guarantee.**
 
 ### 10.4 ECO incremental
 
@@ -920,6 +924,7 @@ Resolution: the command reads `metrics.json` from the run dir (fast path) and fa
 
 | Stage | Required QoR keys |
 |---|---|
+| `hls` | `hls.latency`, `hls.ii`, `hls.area_est`, `hls.fmax_est` |
 | `synth` | `area.cell`, `area.instances`, `timing.wns` (estimated), `power.total` (est) |
 | `floorplan` | `area.total`, `area.util`, `area.macro` |
 | `pdn` | `ir.static_worst` (estimate), `density.min` |
@@ -983,7 +988,7 @@ Flow-range form (run from any stage to any stage):
 
 Sub-command form (equivalent, scriptable):
   lhsflow run     --design D --from <stage> --to <stage> [--scenarios setup]
-  lhsflow import  --design D --src rtl/ --top D --tech sky130hd
+  lhsflow import  --design D --src rtl/ --top D --tech gpdk045
   lhsflow stage   --design D <stage>
   lhsflow resume  --design D <stage>
   lhsflow metrics --design D --stage <stage> [--json] [--keys k1,k2] [--all-stages] [--run ID] [--scenario S]
@@ -992,10 +997,10 @@ Sub-command form (equivalent, scriptable):
   lhsflow list    runs|designs|checkpoints [--design D]
   lhsflow show    run RUN_ID | stage RUN_ID:global_place | checkpoint ID
   lhsflow clean   --design D [--stage S] [--keep-latest N]
-  lhsflow doctor  [--adapter openroad]
+  lhsflow doctor  [--adapter innovus]
   lhsflow reconcile | reindex
   lhsflow reproduce RUN_ID --stage detail_route
-  lhsflow tech    list|show sky130hd|check
+  lhsflow tech    list|show gpdk045|check
   lhsflow regress --suite nightly
 ```
 
@@ -1057,28 +1062,28 @@ LonghornFlow/
 │   │   ├── artifacts.py  db.py  manifest.py
 │   ├── adapters/
 │   │   ├── base.py
-│   │   ├── openroad.py  opensta.py  yosys.py  klayout.py  magic.py  netgen.py
-│   │   ├── openlane2.py  genus.py  innovus.py  tempus.py  voltus.py  quantus.py
-│   │   ├── pegasus.py  dc.py  icc2.py  primetime.py  starrc.py  calibre.py
+│   │   ├── genus.py  innovus.py  tempus.py  quantus.py  voltus.py  pegasus.py
+│   │   ├── xcelium.py  verisium.py  stratus.py  conformal.py  jaspergold.py  virtuoso.py
 │   ├── cli/__main__.py
 │   ├── sdk/__init__.py
 │   ├── web/
 │   └── regress/
 ├── recipes/
-│   ├── openroad/{floorplan,io_place,pdn,tapcell,global_place,resize,detail_place,
-│   │             cts,global_route,detail_route,antenna,fill,extract,ir_drop}.tcl.j2
-│   ├── opensta/sta.tcl.j2   yosys/synth.ys.j2   klayout/{drc,lvs}.j2
-│   ├── innovus/{floorplan,powerplan,place,cts,route,opt,eco}.tcl.j2
-│   └── tempus/sta.tcl.j2  pegasus/{drc,lvs}.rsf.j2  ...
+│   ├── genus/synth.tcl.j2
+│   ├── innovus/{floorplan,io_place,pdn,tapcell,global_place,resize,detail_place,
+│   │             cts,global_route,detail_route,antenna,fill,opt,eco}.tcl.j2
+│   ├── tempus/sta.tcl.j2   quantus/extract.tcl.j2   voltus/{ir,em}.tcl.j2
+│   ├── pegasus/{drc,lvs}.rsf.j2
+│   └── stratus/hls.tcl.j2  xcelium/sim.tcl.j2
 ├── flows/
-│   ├── _base_pnr.yml  rtl2gds.yml  synth_only.yml  signoff_only.yml  eco.yml
+│   ├── _base_pnr.yml  rtl2gds.yml  hls2gds.yml  synth_only.yml  signoff_only.yml  eco.yml
 ├── tech/
-│   ├── sky130hd/tech.yml   asap7/tech.yml   nangate45/tech.yml
+│   ├── gpdk045/tech.yml   advgpdk/tech.yml   tsmc_n16ffc/tech.yml
 ├── profiles/
 │   ├── quick.yml  signoff.yml  eco.yml  regression.yml
 ├── site/
-│   ├── cluster.yml          (SGE/Slurm queue, module pins, work_root, lic server)
-│   └── local.yml            (laptop / OpenROAD defaults)
+│   ├── cluster.yml          (SGE/Slurm queue, module pins, work_root, CDS_LIC_FILE)
+│   └── local.yml            (interactive compute-node defaults)
 ├── designs/
 │   ├── _template.yml
 │   └── cpu_core/{design.yml, rtl/, constraints/}
@@ -1095,74 +1100,75 @@ LonghornFlow/
 | Milestone | Scope | Exit criterion |
 |---|---|---|
 | **M0 — Skeleton & models** (wks 1–3) | `pyproject`, Pydantic models (§3), config resolver (§6), DB schema (§8) + migrations, CLI arg surface (no exec) | `lhsflow doctor` + `lhsflow tech show` work; config round-trips; `--dry-run` prints the resolved DAG |
-| **M1 — Local OpenROAD rtl2gds** (wks 4–9) | `LocalExecutor`, `yosys`+`openroad`+`opensta`+`klayout` adapters, recipes for the full PD engine pipeline, artifact store + CAS + release contract, fingerprint/incremental engine, **per-stage `metrics`** | `lhsflow run --design <open-design> --from synth --to detail_route` produces GDS on sky130 locally; `--resume`/`--stage`/incremental cache all work; `lhsflow metrics --stage <any>` returns QoR |
-| **M2 — Cluster executor + signoff** (wks 10–16) | `SGEExecutor`/`SlurmExecutor` (wrapper, load-then-test, node fallback), License Broker, signoff stages (sta/ir/em via OpenSTA/PSM), QoR checks → exit codes | full `--from floorplan --to signoff` on a cluster; MCMM-light; check-fail → exit 2 |
-| **M3 — MCMM + commercial P1** (wks 17–23) | MCMM scenario manager + fan-out/join, `genus`/`innovus` adapters, neutral-exchange handoff, dashboard service + compare/heatmap | MCMM signoff fan-out; yosys→innovus via DEF; dashboard live; `compare runA runB` |
-| **M4 — ECO + reproducibility** (wks 24–29) | ECO iteration nodes + convergence, `reproduce`, debug bundles, `reconcile`/`reindex` | ECO loop converges WNS≥0 on a seeded case; `reproduce` bit-stable |
-| **M5 — Regression + tapeout** (wks 30–35) | Regression harness (multi-design×config), golden QoR gating in CI, tapeout stage (GDS merge/seal/fill, signoff manifest), Postgres backend | nightly regression green; tapeout manifest produced for a test design |
-| **M6 — Second commercial family + hardening** (wks 36–43) | Synopsys path (`dc`/`icc2`/`primetime`/`starrc`), `calibre`, k8s executor, perf/scale, docs | the *same* `rtl2gds` flow runs end-to-end on a Synopsys stack with only `--adapter`/config change |
+| **M1 — Cadence rtl2gds (Genus + Innovus)** (wks 4–9) | `LocalExecutor` (interactive compute node), `genus`+`innovus` adapters, recipes for the full PD engine pipeline, artifact store + CAS + release contract, fingerprint/incremental engine, **per-stage `metrics`** | `lhsflow run --design <d> --from synth --to detail_route` produces GDS on `gpdk045`/`advgpdk` on a compute node; `--resume`/`--stage`/incremental cache all work; `lhsflow metrics --stage <any>` returns QoR |
+| **M2 — Cluster executor + signoff** (wks 10–16) | `SGEExecutor`/`SlurmExecutor` (autofs load-then-test, node fallback, NFS-home fallback), License Broker, signoff stages (`tempus` STA, `quantus` extract, `voltus` IR/EM, `pegasus` DRC/LVS), QoR checks → exit codes | full `--from floorplan --to signoff` on the chamber; MCMM-light; check-fail → exit 2 |
+| **M3 — MCMM + dashboard** (wks 17–23) | MCMM/MMMC scenario manager + fan-out/join, neutral-exchange handoff hardening (genus→innovus, innovus→pegasus), dashboard service + compare/heatmap | MCMM signoff fan-out; dashboard live; `compare runA runB` |
+| **M4 — ECO + reproducibility** (wks 24–29) | ECO iteration nodes + convergence (Innovus ECO), `reproduce`, debug bundles, `reconcile`/`reindex` | ECO loop converges WNS≥0 on a seeded case; `reproduce` bit-stable |
+| **M5 — Regression + tapeout** (wks 30–35) | Regression harness (multi-design×config), golden QoR gating in CI, tapeout stage (Pegasus GDS merge/seal/fill, signoff manifest), Postgres backend | nightly regression green; tapeout manifest produced for a test design |
+| **M6 — HLS front-end + formal + N16FFC** (wks 36–43) | `stratus` HLS adapter (C++/SystemC → RTL), `xcelium`/`verisium` verification stages, `conformal` LEC gating, k8s executor + scale/perf hardening, real **TSMC N16FFC** PDK swap | the *same* `rtl2gds`/`hls2gds` flow runs end-to-end on `tsmc_n16ffc` by a data change once the NDA PDK is delivered |
 
 ---
 
 ## 15. Comparison vs Apple iFlow & modern industrial EDA infrastructures
 
-| Capability | Apple iFlow / hyperscaler internal | Cadence (iSpatial/vManager) | OpenLane 2 / OpenROAD-flow | **LonghornFlow** |
+| Capability | Apple iFlow / hyperscaler internal | Cadence native (iSpatial / vManager / Joules) | Ad-hoc Cadence Tcl + Make | **LonghornFlow** |
 |---|---|---|---|---|
-| Tool-agnostic flow abstraction | ✅ (flow = asset, tool = vendor) | ⚠️ Cadence-centric | ⚠️ OpenROAD-centric | ✅ adapter plugins; P0 = open + commercial |
-| Modular per-component PD engines | ✅ | ✅ (within tool) | ✅ (OpenROAD apps) | ✅ §0.2 engine model |
-| Declarative DAG + dependency tracking | ✅ | ✅ (within tool) | ✅ (step graph) | ✅ §4 |
-| Incremental / content-hash caching | ✅ (build-system grade) | ⚠️ session-based | ⚠️ partial | ✅ §10 fingerprint = repro key |
-| Run any-stage-to-any-stage | ✅ | ✅ | ⚠️ partial | ✅ §10 restart verbs |
-| Per-stage QoR extraction command | ✅ (internal) | ✅ (reports) | ⚠️ JSON metrics, ad-hoc | ✅ §11 `lhsflow metrics --stage` |
-| MCMM first-class | ✅ | ✅ (native MMMC) | ⚠️ limited | ✅ §3.6/§6 |
-| Distributed/cluster native | ✅ | ✅ (JobScheduler) | ⚠️ local-first | ✅ §7 SGE/Slurm/LSF/k8s |
-| Reproducibility guarantee + provenance | ✅ | ⚠️ | ⚠️ (Nix helps) | ✅ §9 provenance + `reproduce` |
-| Metrics DB + dashboard + trend | ✅ | ✅ (vManager) | ⚠️ CSV/reports | ✅ §11 live DB-backed |
+| Flow-as-portable-asset abstraction | ✅ (flow = asset) | ⚠️ tool-session-centric | ❌ order in the user's head | ✅ declarative DAG; recipes own the Tcl |
+| Modular per-component PD engines | ✅ | ✅ (within tool) | ⚠️ per-tool scripts | ✅ §0.2 engine model over Cadence tools |
+| Declarative DAG + dependency tracking | ✅ | ✅ (within tool) | ❌ | ✅ §4 |
+| Incremental / content-hash caching | ✅ (build-system grade) | ⚠️ session-based | ❌ rerun from scratch | ✅ §10 fingerprint = repro key |
+| Run any-stage-to-any-stage | ✅ | ✅ | ⚠️ one-hop handoff files | ✅ §10 restart verbs |
+| Per-stage QoR extraction command | ✅ (internal) | ✅ (reports) | ⚠️ logs only | ✅ §11 `lhsflow metrics --stage` |
+| MCMM first-class | ✅ | ✅ (native MMMC) | ⚠️ hand-wired | ✅ §3.6/§6 |
+| Distributed/cluster native | ✅ | ✅ (JobScheduler) | ⚠️ manual `qsh`/`qsub` | ✅ §7 SGE/Slurm/LSF/k8s |
+| Reproducibility guarantee + provenance | ✅ | ⚠️ | ❌ | ✅ §9 provenance + `reproduce` |
+| Metrics DB + dashboard + trend | ✅ | ✅ (vManager) | ❌ | ✅ §11 live DB-backed |
 | Regression/benchmark infra | ✅ | ✅ | ⚠️ smoke tests | ✅ §16 / M5 |
-| Open / license-free dev path | ❌ | ❌ | ✅ | ✅ P0 OpenROAD path |
-| Cost: build vs buy | internal eng investment | $$$ licenses | free | open core + plugins |
+| Shared hosted-chamber realities | ⚠️ (own farm) | ⚠️ | ⚠️ partial launcher scripts | ✅ autofs load-then-test, license broker, NFS-home, NDA-PDK (§7) |
+| Cost / footprint | internal eng investment | $$$ Cadence licenses | thin scripts | thin orchestration over existing chamber licenses (no extra tool cost) |
 
 **What we borrow from iFlow:** flow-as-asset; build-system rigor (content-hash incrementalism where the fingerprint *and* the reproducibility key are the same object); a single pane of QoR every run writes to; farm-native execution + license brokering + MCMM fan-out from day one.
 
-**Where we differ:** open core (a complete OpenROAD/Yosys/KLayout reference flow so the platform is usable and CI-able with zero commercial licenses); explicit handling of constrained shared clusters (automount tools, scarce license features, NFS-home-only, NDA-gated PDKs); v1 targets single-block → small-SoC, not hierarchical multi-partition SoC assembly (a v2 extension).
+**Where we differ:** an unapologetically **Cadence-only** toolchain (Genus → Innovus → Tempus/Quantus/Voltus → Pegasus, with optional Stratus/Xcelium/Verisium) matched to a shared hosted Cadence chamber; explicit handling of constrained shared clusters (autofs tool mounts, scarce license features, NFS-home-only, NDA-gated PDKs); v1 targets single-block → small-SoC, not hierarchical multi-partition SoC assembly (a v2 extension).
 
 ---
 
 ## 16. Gaps in typical ad-hoc / script-driven flows, and how LonghornFlow closes them
 
-Most teams start with per-tool Tcl + a Makefile (or a thin launcher layer that just loads modules and runs one tool per target). That baseline is correct but thin. The gaps and their resolution:
+Most teams start with per-tool Cadence Tcl + a Makefile (or a thin launcher layer that just module-loads a tool and runs it per target). That baseline is correct but thin. The gaps and their resolution:
 
 | # | Capability | Ad-hoc baseline | Gap | Resolved by |
 |---|---|---|---|---|
 | G1 | Flow DAG / orchestration | `make <target>` runs one tool; order is in the user's head | no dependency tracking, no multi-stage runs, no waves | Flow Compiler + Manager (§2, §4) |
 | G2 | Incremental / caching | always re-runs from scratch | no "what's stale" | Fingerprint engine (§10) |
 | G3 | Checkpoint/resume | at best a one-hop handoff file | no `--resume`, no DB restore, no lineage | Checkpoint model + restart verbs (§3.8, §10) |
-| G4 | MCMM | single-view only | no corners/modes/scenarios | Scenario manager (§3.6, §6) |
+| G4 | MCMM | single-view only | no corners/modes/scenarios | Scenario manager / MMMC (§3.6, §6) |
 | G5 | Metrics / QoR | logs only, human-read | no canonical metrics, no per-stage extraction, no trend/compare | Canonical MetricSet + `lhsflow metrics` + DB + dashboard (§3.5, §11) |
-| G6 | Multi-tool abstraction | per-tool bespoke scripts | adding ICC2/Innovus = rewrite | Adapter plugin API (§5) |
+| G6 | Tool/version abstraction | per-tool bespoke scripts | re-pinning Genus/Innovus = edit every script | Adapter plugin API + module pins (§5) |
 | G7 | Config system | flat env-var overrides | no layering, schema, validation, inheritance | Layered YAML + Pydantic (§6) |
-| G8 | Distributed exec | manual interactive cluster shell per run | no batch submit, fan-out, or license gating | Executor + License Broker (§7) |
-| G9 | Reproducibility | maybe a tool-version pin | no provenance bundle, no determinism check, env leakage | Provenance + `reproduce` (§9) |
-| G10 | Signoff stages | stubs / partial | STA/IR/EM/DRC/LVS not wired | Adapters opensta/voltus/quantus/pegasus/klayout (§5.3, M2) |
+| G8 | Distributed exec | manual interactive `qsh` per run | no batch submit, fan-out, or license gating | Executor + License Broker (§7) |
+| G9 | Reproducibility | maybe a module pin | no provenance bundle, no determinism check, env leakage | Provenance + `reproduce` (§9) |
+| G10 | Signoff stages | stubs / partial | STA/IR/EM/DRC/LVS not wired | Adapters tempus/quantus/voltus/pegasus (§5.3, M2) |
 | G11 | ECO | none | no timing/DRC ECO loop | ECO nodes + convergence (§4.3, §10.4) |
 | G12 | Regression/benchmark | manual smoke tests | no automated multi-design QoR gating | Regression harness (§16 / M5) |
-| G13 | Packaging/tapeout | none | no GDS merge/seal/fill/signoff-manifest | Tapeout stage (M5) |
+| G13 | Packaging/tapeout | none | no GDS merge/seal/fill/signoff-manifest | Tapeout stage, Pegasus (M5) |
 | G14 | PDK abstraction | hardcoded paths/pins in scripts | tech facts scattered, not data | Technology model + tech.yml (§3.7) |
 
 **Highest-leverage recommendations (priority order):**
 
-1. **Land the canonical metrics + `lhsflow metrics` first (G5).** Even wrapping an existing per-tool flow to emit a `MetricSet` JSON and DB rows delivers per-stage QoR, trend, and compare on day one — high signal, low cost, and it de-risks the schema before the orchestrator is finished.
+1. **Land the canonical metrics + `lhsflow metrics` first (G5).** Even wrapping an existing per-tool Cadence flow to emit a `MetricSet` JSON and DB rows delivers per-stage QoR, trend, and compare on day one — high signal, low cost, and it de-risks the schema before the orchestrator is finished.
 2. **Build the fingerprint/incremental engine early (G2/G3).** It is the spine from which resume, reproduce, and regression all fall out; retrofitting hashing later is painful.
-3. **Keep a tool-neutral `release/` + `MANIFEST` handoff as the interoperability guarantee (G6/G3).** Build native checkpoints as an *optimization above* it, never a replacement, so resume degrades gracefully across tool/version drift.
+3. **Keep a tool-neutral `release/` + `MANIFEST` handoff as the interoperability guarantee (G6/G3).** Build native Cadence DB checkpoints as an *optimization above* it, never a replacement, so resume degrades gracefully across Genus/Innovus release-family drift.
 4. **Make every StageDef declare required `metrics:` keys (G5).** This enforces QoR coverage — a stage that fails to emit its QoR fails its check — rather than leaving metrics optional and patchy.
-5. **Turn PDK facts into `tech.yml` data with `available`+`fallback` (G14)** so the flow runs today on an open PDK and flips to a restricted node by data change, with no code change at PDK delivery.
+5. **Turn PDK facts into `tech.yml` data with `available`+`fallback` (G14)** so the flow runs today on the Cadence Generic PDK (`gpdk045`/`advgpdk`) and flips to `tsmc_n16ffc` by a data change, with no code change at PDK delivery.
 6. **Wire QoR checks → exit codes (G12).** The moment `lhsflow` returns `2` on `WNS<0` or `DRC>0`, regression and PR gating become trivial.
 
 ### 16.1 Explicit non-goals for v1
 
+- **Non-Cadence engines** (open-source OpenROAD/Yosys/KLayout, Synopsys DC/ICC2/PrimeTime/StarRC, Siemens Calibre) — out of scope by design. The adapter API does not preclude them, but the platform commits to the Cadence toolchain.
 - Hierarchical/partitioned SoC assembly (block→top, budgeting, ILM/ETM) — **v2**.
-- Analog/mixed-signal & custom layout integration — **v2** (adapter API accommodates it).
-- Formal verification / LEC as a gating stage — **v2** (adapter slot reserved).
+- Analog/mixed-signal & custom layout integration (Virtuoso) — **v2** (adapter slot reserved, §5.3).
+- Formal verification / LEC as a gating stage (Conformal) — **M6/v2** (adapter slot reserved).
 - Built-in ML-driven DSE/autotuning — the SDK sweep API (§12.3) is the v1 substrate; an autotuner is **v2**.
 - Hosted multi-tenant SaaS control plane — v1 is single-team, SQLite→Postgres, cluster-local.
 
@@ -1198,34 +1204,35 @@ lhsflow --design cpu_core --report timing
 lhsflow --design cpu_core --compare runA runB
 ```
 
-## Appendix B — Stage catalog (canonical names ↔ StageKind ↔ default adapters)
+## Appendix B — Stage catalog (canonical names ↔ StageKind ↔ Cadence engine)
 
-| Stage | StageKind | Open adapter | Commercial adapter | Key produces |
+| Stage | StageKind | Cadence tool | Representative command(s) | Key produces |
 |---|---|---|---|---|
-| `import` | IMPORT | (core) | (core) | normalized RTL filelist |
-| `lint` | LINT | verilator | spyglass/hal | lint report |
-| `cdc`/`rdc` | CDC | (—) | spyglass-cdc/jaspergold | cdc report |
-| `synth` | SYNTH | yosys | genus / dc | mapped netlist |
-| `floorplan` | FLOORPLAN | openroad | innovus / icc2 | floorplan DEF |
-| `io_place` | IO_PLACE | openroad | innovus / icc2 | pin-placed DEF |
-| `pdn` | PDN | openroad (pdngen) | innovus / icc2 | PDN DEF |
-| `tapcell` | TAPCELL | openroad | innovus / icc2 | tap/endcap DEF |
-| `global_place` | GLOBAL_PLACE | openroad (RePlAce) | innovus / icc2 | globally-placed DEF |
-| `resize`/`opt` | OPT | openroad (resizer) | innovus / icc2 | optimized netlist |
-| `detail_place` | DETAIL_PLACE | openroad (OpenDP) | innovus / icc2 | legalized DEF |
-| `cts` | CTS | openroad (TritonCTS) | innovus / icc2 | clock-tree netlist+DEF |
-| `global_route` | GLOBAL_ROUTE | openroad (FastRoute) | innovus / icc2 | global-route guides |
-| `detail_route` | DETAIL_ROUTE | openroad (TritonRoute) | innovus / icc2 | routed DEF+SPEF |
-| `antenna_repair` | ANTENNA | openroad | innovus / icc2 | antenna-fixed DB |
-| `fill` | FILL | openroad/KLayout | pegasus / icv | filled GDS |
-| `extract` | EXTRACT | openrcx | quantus / starrc | SPEF |
-| `sta_signoff` | STA | opensta | tempus / primetime | timing reports (MCMM) |
-| `ir_drop` | IR | openroad (PSM) | voltus / redhawk-SC | IR map |
-| `em_analysis` | EM | (—) | voltus / redhawk-SC | EM report |
-| `drc` | PV | klayout/magic | pegasus / calibre / icv | DRC report |
-| `lvs` | PV | klayout/netgen | pegasus / calibre / icv | LVS report |
-| `eco` | ECO | openroad | innovus / icc2 | ECO'd DB |
-| `tapeout` | TAPEOUT | klayout | (merge/seal) / icv | final GDS + signoff manifest |
+| `hls` | HLS | stratus | `cynth <cfg>` | Verilog RTL |
+| `import` | IMPORT | (core) | — | normalized RTL filelist |
+| `lint` | LINT | genus (HAL) / jaspergold | `check_design` / Superlint | lint report |
+| `cdc`/`rdc` | CDC | jaspergold (CDC) | JasperGold CDC | cdc report |
+| `synth` | SYNTH | genus | `syn_generic` / `syn_map` / `syn_opt` | mapped netlist |
+| `floorplan` | FLOORPLAN | innovus | `init_design` / `create_floorplan` | floorplan DEF |
+| `io_place` | IO_PLACE | innovus | `place_pin` / `edit_pin` | pin-placed DEF |
+| `pdn` | PDN | innovus | `create_pg_grid` / `add_stripes` / `route_special` | PDN DEF |
+| `tapcell` | TAPCELL | innovus | `add_well_tap` / `add_endcap` | tap/endcap DEF |
+| `global_place` | GLOBAL_PLACE | innovus | `place_opt_design` | globally-placed DEF |
+| `resize`/`opt` | OPT | innovus | `opt_design -pre_cts|-post_cts|-post_route` | optimized netlist |
+| `detail_place` | DETAIL_PLACE | innovus | `refine_placement` | legalized DEF |
+| `cts` | CTS | innovus | `ccopt_design` (CCOpt) | clock-tree netlist+DEF |
+| `global_route` | GLOBAL_ROUTE | innovus | `route_design -global_detail` (NanoRoute) | global-route guides |
+| `detail_route` | DETAIL_ROUTE | innovus | `route_design` (NanoRoute) | routed DEF+SPEF |
+| `antenna_repair` | ANTENNA | innovus | NanoRoute antenna repair | antenna-fixed DB |
+| `fill` | FILL | innovus / pegasus | `add_filler` / Pegasus fill | filled GDS |
+| `extract` | EXTRACT | quantus | QRC extraction | SPEF |
+| `sta_signoff` | STA | tempus | `read_timing` / `report_timing` | timing reports (MCMM) |
+| `ir_drop` | IR | voltus | power-grid IR analysis | IR map |
+| `em_analysis` | EM | voltus | EM analysis | EM report |
+| `drc` | PV | pegasus | `pegasus -drc` | DRC report |
+| `lvs` | PV | pegasus | `pegasus -lvs` | LVS report |
+| `eco` | ECO | innovus | `eco_opt` / ECO route | ECO'd DB |
+| `tapeout` | TAPEOUT | pegasus | GDS merge / seal / fill | final GDS + signoff manifest |
 
 ---
 

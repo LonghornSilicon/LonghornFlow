@@ -12,14 +12,15 @@ stages:
 
   lint:
     kind: lint
-    adapter: verilator
+    adapter: genus
+    recipe: genus/lint.tcl.j2
     needs: [import]
     resource_class: synth.med
     consumes: [rtl_filelist]
 
   cdc:
     kind: cdc
-    adapter: spyglass
+    adapter: jaspergold
     optional: true
     needs: [import]
     resource_class: synth.med
@@ -27,7 +28,8 @@ stages:
 
   synth:
     kind: synth
-    adapter: yosys
+    adapter: genus
+    recipe: genus/synth.tcl.j2
     needs: [import]
     resource_class: synth.med
     consumes: [rtl_filelist]

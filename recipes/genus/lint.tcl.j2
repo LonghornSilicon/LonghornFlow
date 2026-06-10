@@ -1,0 +1,11 @@
+{# recipes/genus/lint.tcl.j2 — RTL lint via Genus HAL elaboration checks #}
+set_db max_cpus_per_server {{ threads }}
+set_db hdl_track_filename_row_col true
+set_db lp_insert_clock_gating false
+
+read_hdl -f {{ inputs.rtl_filelist }}
+elaborate {{ top }}
+
+check_design -all > reports/lint.rpt
+report_messages   >> reports/lint.rpt
+exit

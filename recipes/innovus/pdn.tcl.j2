@@ -1,0 +1,28 @@
+{# recipes/innovus/pdn.tcl.j2 — power grid: rings + stripes + followpins (route_special) #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.floorplan_def) }}
+
+set pg_nets { {{ params.power_net | default('VDD') }} {{ params.ground_net | default('VSS') }} }
+connect_global_net {{ params.power_net | default('VDD') }} -type pg_pin -pin_base_name VDD -all
+connect_global_net {{ params.ground_net | default('VSS') }} -type pg_pin -pin_base_name VSS -all
+
+create_pg_grid -ring -nets $pg_nets \
+    -width {{ params.pg_ring_width | default(2.0) }} -spacing {{ params.pg_ring_spacing | default(1.0) }}
+add_stripes -nets $pg_nets \
+    -layer {{ params.pg_stripe_layer | default('M6') }} \
+    -width {{ params.pg_stripe_width | default(1.0) }} \
+    -set_to_set_distance {{ params.pg_stripe_pitch | default(20.0) }}
+route_special -connect core_pin -nets $pg_nets
+
+# Early PG health (parsed): static IR estimate + metal density floor.
+report_power_grid > reports/power_grid.rpt
+set fh [open reports/power_grid.rpt a]
+puts $fh "Worst static IR drop : [format %.2f [get_db power_grid_worst_ir_drop]] mV"
+close $fh
+set fh [open reports/density.rpt w]
+puts $fh "Min metal density : [format %.4f [get_db verify_density_min]]"
+close $fh
+
+write_def {{ outputs.pdn_def }}
+write_db {{ ckpt_dir }}/{{ design }}.pdn.db
+exit

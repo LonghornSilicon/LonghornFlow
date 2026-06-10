@@ -1,0 +1,38 @@
+# Technology / PDK abstraction (PLAN.md §3.7). Cadence Generic PDK 45 nm (gpdk045 + gsclib045).
+# Paths use ${PDK_ROOT}; `available` resolves false until the PDK is readable, at which point the
+# same flow runs unchanged. A restricted/NDA foundry tech (e.g. tsmc_n16ffc) names this as its
+# `fallback`, so the flow flips to the real node by a data change (PLAN.md §3.7).
+name: gpdk045
+node_nm: 45
+foundry: cadence-generic
+fallback: null
+
+pdk_root: "${PDK_ROOT}/gpdk045"
+tech_lef: "${PDK_ROOT}/gsclib045/lef/gsclib045_tech.lef"
+lefs:
+  - "${PDK_ROOT}/gsclib045/lef/gsclib045_macro.lef"
+track_def: "${PDK_ROOT}/gsclib045/lef/gsclib045_tech.lef"
+drc_rules: "${PDK_ROOT}/gpdk045/pvs/drc/gpdk045.drc.pvl"
+lvs_rules: "${PDK_ROOT}/gpdk045/pvs/lvs/gpdk045.lvs.pvl"
+map_file: "${PDK_ROOT}/gpdk045/streamout/gpdk045.layermap"
+layer_map: "${PDK_ROOT}/gpdk045/streamout/gpdk045.layermap"
+
+liberty:
+  tt_025C_1v10: "${PDK_ROOT}/gsclib045/timing/fast_vdd1v0_basicCells.lib"
+  ss_125C_0v90: "${PDK_ROOT}/gsclib045/timing/slow_vdd1v0_basicCells.lib"
+  ff_n40C_1v25: "${PDK_ROOT}/gsclib045/timing/fast_vdd1v2_basicCells.lib"
+
+qrc:
+  typical: "${PDK_ROOT}/gpdk045/qrc/typical/qrcTechFile"
+  cworst: "${PDK_ROOT}/gpdk045/qrc/cworst/qrcTechFile"
+  rcbest: "${PDK_ROOT}/gpdk045/qrc/rcbest/qrcTechFile"
+
+corners:
+  - {name: tt_025C_1v10, process: tt, voltage: 1.10, temp: 25,  rc_corner: typical, libs: [tt_025C_1v10], qrc_tech: typical}
+  - {name: ss_125C_0v90, process: ss, voltage: 0.90, temp: 125, rc_corner: cworst,  libs: [ss_125C_0v90], qrc_tech: cworst}
+  - {name: ff_n40C_1v25, process: ff, voltage: 1.25, temp: -40, rc_corner: rcbest,  libs: [ff_n40C_1v25], qrc_tech: rcbest}
+
+units:
+  time: ns
+  capacitance: pF
+  distance_microns: 1000

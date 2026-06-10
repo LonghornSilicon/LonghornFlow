@@ -1,0 +1,42 @@
+{# recipes/genus/synth.tcl.j2 — Genus Stylus Common UI: read_hdl → elaborate → syn_generic/map/opt #}
+set_db max_cpus_per_server {{ threads }}
+set_db information_level 7
+
+{% for lib in libs -%}
+read_libs {{ lib }}
+{% endfor -%}
+{% if lefs -%}
+read_physical -lef { {{ lefs | join(' ') }} }
+{% endif %}
+read_hdl -f {{ inputs.rtl_filelist }}
+elaborate {{ top }}
+{% if sdc %}read_sdc {{ sdc }}{% endif %}
+
+syn_generic
+syn_map
+syn_opt
+
+report_timing -nworst 10 > reports/timing.rpt
+report_area              > reports/area.rpt
+report_power             > reports/power.rpt
+report_gates             > reports/gates.rpt
+
+# Canonical-metric summary lines (parsed by the genus adapter — keep formats stable).
+set fh [open reports/timing.rpt a]
+puts $fh "Worst negative slack : [format %.4f [expr [get_db [get_db timing_paths -max_paths 1] .slack] / 1000.0]] ns"
+puts $fh "Total negative slack : [format %.4f [expr [get_db design:{{ top }} .tns] / 1000.0]] ns"
+close $fh
+set fh [open reports/area.rpt a]
+puts $fh "Total cell area : [get_db design:{{ top }} .area] um^2"
+close $fh
+set fh [open reports/gates.rpt a]
+puts $fh "Total instances : [llength [get_db insts]]"
+close $fh
+set fh [open reports/power.rpt a]
+puts $fh "Total power : [format %.4f [get_db design:{{ top }} .power_total]] mW"
+puts $fh "Leakage power : [format %.4f [get_db design:{{ top }} .power_leakage]] mW"
+close $fh
+
+write_hdl > {{ outputs.mapped_netlist }}
+write_db {{ ckpt_dir }}/{{ design }}.synth.db
+exit

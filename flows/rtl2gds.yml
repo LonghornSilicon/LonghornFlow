@@ -1,6 +1,6 @@
-# Default RTL→GDSII flow (PLAN.md §0.2, §4.1, Appendix B) — OpenROAD-style modular engines.
-# Extends the front-end base and adds floorplan → … → tapeout. Each stage maps to one engine;
-# swapping the `adapter` (openroad → innovus/icc2) does not change this DAG.
+# Default RTL→GDSII flow (PLAN.md §0.2, §4.1, Appendix B) — modular per-engine stages over the
+# Cadence toolchain. Extends the front-end base and adds floorplan → … → tapeout. Each stage maps
+# to one engine; re-pinning a tool version (genus/211 ↔ genus/251) does not change this DAG.
 extends: _base_pnr.yml
 name: rtl2gds
 abstract: false
@@ -8,8 +8,8 @@ abstract: false
 stages:
   floorplan:
     kind: floorplan
-    adapter: openroad
-    recipe: openroad/floorplan.tcl.j2
+    adapter: innovus
+    recipe: innovus/floorplan.tcl.j2
     needs: [synth]
     resource_class: place.big
     consumes: [mapped_netlist]
@@ -18,8 +18,8 @@ stages:
 
   io_place:
     kind: io_place
-    adapter: openroad
-    recipe: openroad/io_place.tcl.j2
+    adapter: innovus
+    recipe: innovus/io_place.tcl.j2
     needs: [floorplan]
     resource_class: place.big
     consumes: [floorplan_def]
@@ -27,8 +27,8 @@ stages:
 
   pdn:
     kind: pdn
-    adapter: openroad
-    recipe: openroad/pdn.tcl.j2
+    adapter: innovus
+    recipe: innovus/pdn.tcl.j2
     needs: [io_place]
     resource_class: place.big
     consumes: [floorplan_def]
@@ -37,8 +37,8 @@ stages:
 
   tapcell:
     kind: tapcell
-    adapter: openroad
-    recipe: openroad/tapcell.tcl.j2
+    adapter: innovus
+    recipe: innovus/tapcell.tcl.j2
     needs: [pdn]
     resource_class: place.big
     consumes: [pdn_def]
@@ -46,8 +46,8 @@ stages:
 
   global_place:
     kind: global_place
-    adapter: openroad
-    recipe: openroad/global_place.tcl.j2
+    adapter: innovus
+    recipe: innovus/global_place.tcl.j2
     needs: [tapcell]
     resource_class: place.big
     consumes: [pdn_def, mapped_netlist]
@@ -58,8 +58,8 @@ stages:
 
   opt:
     kind: opt
-    adapter: openroad
-    recipe: openroad/resize.tcl.j2
+    adapter: innovus
+    recipe: innovus/opt.tcl.j2
     needs: [global_place]
     resource_class: place.big
     consumes: [placed_def]
@@ -68,8 +68,8 @@ stages:
 
   detail_place:
     kind: detail_place
-    adapter: openroad
-    recipe: openroad/detail_place.tcl.j2
+    adapter: innovus
+    recipe: innovus/detail_place.tcl.j2
     needs: [opt]
     resource_class: place.big
     consumes: [placed_def]
@@ -78,8 +78,8 @@ stages:
 
   cts:
     kind: cts
-    adapter: openroad
-    recipe: openroad/cts.tcl.j2
+    adapter: innovus
+    recipe: innovus/cts.tcl.j2
     needs: [detail_place]
     resource_class: place.big
     consumes: [placed_def]
@@ -88,8 +88,8 @@ stages:
 
   global_route:
     kind: global_route
-    adapter: openroad
-    recipe: openroad/global_route.tcl.j2
+    adapter: innovus
+    recipe: innovus/global_route.tcl.j2
     needs: [cts]
     resource_class: place.big
     consumes: [cts_def]
@@ -98,8 +98,8 @@ stages:
 
   detail_route:
     kind: detail_route
-    adapter: openroad
-    recipe: openroad/detail_route.tcl.j2
+    adapter: innovus
+    recipe: innovus/detail_route.tcl.j2
     needs: [global_route]
     resource_class: place.big
     consumes: [routed_def]
@@ -110,8 +110,8 @@ stages:
 
   antenna:
     kind: antenna
-    adapter: openroad
-    recipe: openroad/antenna.tcl.j2
+    adapter: innovus
+    recipe: innovus/antenna.tcl.j2
     needs: [detail_route]
     resource_class: place.big
     consumes: [routed_def]
@@ -120,8 +120,8 @@ stages:
 
   fill:
     kind: fill
-    adapter: openroad
-    recipe: openroad/fill.tcl.j2
+    adapter: innovus
+    recipe: innovus/fill.tcl.j2
     needs: [antenna]
     resource_class: place.big
     consumes: [routed_def]
@@ -130,8 +130,8 @@ stages:
 
   extract:
     kind: extract
-    adapter: openroad
-    recipe: openroad/extract.tcl.j2
+    adapter: quantus
+    recipe: quantus/extract.tcl.j2
     needs: [fill]
     resource_class: signoff.big
     consumes: [routed_def]
@@ -140,8 +140,8 @@ stages:
 
   sta_signoff:
     kind: sta
-    adapter: opensta
-    recipe: opensta/sta.tcl.j2
+    adapter: tempus
+    recipe: tempus/sta.tcl.j2
     needs: [extract]
     resource_class: signoff.big
     consumes: [routed_netlist, spef, sdc]
@@ -153,8 +153,8 @@ stages:
 
   ir_drop:
     kind: ir
-    adapter: openroad
-    recipe: openroad/ir_drop.tcl.j2
+    adapter: voltus
+    recipe: voltus/ir_drop.tcl.j2
     needs: [extract]
     resource_class: signoff.big
     consumes: [routed_def, spef]
@@ -163,8 +163,8 @@ stages:
 
   em_analysis:
     kind: em
-    adapter: openroad
-    recipe: openroad/em.tcl.j2
+    adapter: voltus
+    recipe: voltus/em.tcl.j2
     optional: true
     needs: [extract]
     resource_class: signoff.big
@@ -173,8 +173,8 @@ stages:
 
   drc:
     kind: pv
-    adapter: klayout
-    recipe: klayout/drc.j2
+    adapter: pegasus
+    recipe: pegasus/drc.rsf.j2
     needs: [fill]
     resource_class: signoff.big
     consumes: [gds]
@@ -185,8 +185,8 @@ stages:
 
   lvs:
     kind: pv
-    adapter: netgen
-    recipe: netgen/lvs.j2
+    adapter: pegasus
+    recipe: pegasus/lvs.rsf.j2
     needs: [fill]
     resource_class: signoff.big
     consumes: [gds, routed_netlist]
@@ -197,8 +197,8 @@ stages:
 
   eco:
     kind: eco
-    adapter: openroad
-    recipe: openroad/eco.tcl.j2
+    adapter: innovus
+    recipe: innovus/eco.tcl.j2
     optional: true
     needs: [sta_signoff]
     resource_class: place.big
@@ -207,8 +207,8 @@ stages:
 
   tapeout:
     kind: tapeout
-    adapter: klayout
-    recipe: klayout/tapeout.j2
+    adapter: pegasus
+    recipe: pegasus/tapeout.rsf.j2
     needs: [fill, drc, lvs, sta_signoff]
     resource_class: pv.huge
     consumes: [gds, drc_report, lvs_report, timing_report]

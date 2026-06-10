@@ -1,0 +1,12 @@
+{# recipes/innovus/detail_place.tcl.j2 — legalization refinement (refine_placement) #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.placed_def) }}
+
+refine_placement -eco true
+
+{{ lib.place_summary() }}
+{{ lib.timing_summary() }}
+
+write_def {{ outputs.placed_def }}
+write_db {{ ckpt_dir }}/{{ design }}.detail_place.db
+exit

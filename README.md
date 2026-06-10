@@ -1,12 +1,13 @@
 # LonghornFlow
 
-An open, production-grade **physical-design platform**: RTL → GDSII → tapeout, built from modular
-OpenROAD-style engines, driven by one CLI, with dependency tracking, reproducible runs, distributed
-execution, and tool/PDK abstraction.
+A Cadence-native, production-grade **physical-design platform**: RTL → GDSII → tapeout, built from
+modular per-engine adapters over the Cadence digital-implementation and signoff toolchain (Genus,
+Innovus, Tempus/Quantus/Voltus, Pegasus), driven by one CLI, with dependency tracking, reproducible
+runs, distributed execution, and PDK abstraction.
 
-LonghornFlow treats **the flow as a portable asset and each tool as a replaceable vendor**. The same
-flow DAG runs on the open OpenROAD/Yosys/KLayout stack or on commercial tools (Innovus, ICC2,
-PrimeTime, Tempus, Calibre) — only the adapter changes.
+LonghornFlow treats **the flow as a portable asset and each engine as a versioned, swappable Cadence
+tool**. The same flow DAG runs unchanged when a tool version is re-pinned (`genus/211` ↔
+`genus/251`) — only the adapter's module pin changes, never the flow.
 
 See [`PLAN.md`](PLAN.md) for the full architecture and roadmap.
 
@@ -40,7 +41,8 @@ Requires Python ≥ 3.10. Runtime dependencies: `pydantic`, `pyyaml`, `jinja2`.
 
 ## Quickstart
 
-The repo ships a bundled example (`designs/example_core`) targeting the open `sky130hd` PDK.
+The repo ships a bundled example (`designs/example_core`) targeting the Cadence Generic PDK
+(`gpdk045`).
 
 ```bash
 # 1. Check your environment
@@ -48,14 +50,14 @@ lhsflow doctor
 
 # 2. Inspect the bundled technology
 lhsflow tech list
-lhsflow tech show sky130hd
+lhsflow tech show gpdk045
 
 # 3. Resolve the layered config for the example design (round-trips to YAML + a content hash)
 lhsflow config show --design example_core
 
 # 4. Compile and print the physical-design DAG for any stage range
 lhsflow run --design example_core --from synth --to detail_route --dry-run
-lhsflow run --design example_core --from floorplan --to signoff --dry-run
+lhsflow run --design example_core --from floorplan --to sta_signoff --dry-run
 lhsflow run --design example_core --stage global_place --dry-run
 ```
 
@@ -68,7 +70,7 @@ lhsflow run --design example_core --stage global_place --dry-run
 | **Stage / engine** | one physical-design component (`global_place`, `cts`, `detail_route`, …) |
 | **Run** | one execution of a flow (or sub-range) for a design, identified by a `run-id` |
 | **Scenario** | an MCMM (corner × mode) analysis view |
-| **Adapter** | a plugin that drives one tool (OpenROAD, Innovus, ICC2, …) |
+| **Adapter** | a plugin that drives one Cadence tool (Genus, Innovus, Tempus, …) |
 
 ## Configuration layering
 
@@ -87,7 +89,7 @@ Project files live under `flows/`, `tech/`, `designs/`, `profiles/`, and `site/`
 ```
 longhornflow/        the platform package (core, store, cli, sdk)
 flows/               flow DAG definitions (rtl2gds, _base_pnr, …)
-tech/                technology/PDK abstractions (sky130hd, …)
+tech/                technology/PDK abstractions (gpdk045, …)
 designs/             example design(s)
 profiles/            run profiles (quick, signoff, …)
 site/                site/cluster config (queues, work_root, …)

@@ -47,6 +47,7 @@ class StageKind(str, Enum):
 
 
 class ToolFamily(str, Enum):
+    HLS = "hls"
     SYNTH = "synth"
     PNR = "pnr"
     STA = "sta"
@@ -80,9 +81,8 @@ class ArtifactKind(str, Enum):
 
 
 class DbFormat(str, Enum):
-    OPENROAD_ODB = "openroad_odb"
-    INNOVUS_ENC = "innovus_enc"
-    ICC2_NDM = "icc2_ndm"
+    GENUS_DB = "genus_db"
+    INNOVUS_DB = "innovus_db"
     DEF_ONLY = "def_only"
 
 
@@ -273,7 +273,7 @@ class TechUnits(BaseModel):
 class Technology(BaseModel):
     name: str
     node_nm: int
-    foundry: str = "open"
+    foundry: str = "generic"
     pdk_root: str = ""
     tech_lef: str = ""
     lefs: list[str] = Field(default_factory=list)
@@ -339,7 +339,7 @@ class StageDef(BaseModel):
 
     name: str
     kind: StageKind
-    adapter: str = "openroad"
+    adapter: str = "innovus"
     recipe: str | None = None
     needs: list[str] = Field(default_factory=list)
     consumes: list[ArtifactKind] = Field(default_factory=list)
@@ -351,6 +351,7 @@ class StageDef(BaseModel):
     metrics: list[str] = Field(default_factory=list)  # required canonical QoR keys
     policy: FailurePolicy = Field(default_factory=FailurePolicy)
     optional: bool = False
+    params: dict[str, Any] = Field(default_factory=dict)  # stage-scoped recipe params
 
 
 class Flow(BaseModel):

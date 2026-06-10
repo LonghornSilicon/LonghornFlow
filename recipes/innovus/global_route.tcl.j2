@@ -1,0 +1,17 @@
+{# recipes/innovus/global_route.tcl.j2 — NanoRoute global routing + congestion map #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.cts_def) }}
+
+set_db route_design_with_timing_driven true
+route_design -global
+
+report_route > reports/route.rpt
+set fh [open reports/route.rpt a]
+puts $fh "Horizontal overflow : [format %.2f [get_db route_global_overflow_h]] %"
+puts $fh "Vertical overflow : [format %.2f [get_db route_global_overflow_v]] %"
+puts $fh "Total wire length : [format %.1f [get_db route_total_wirelength]] um"
+close $fh
+
+write_def {{ outputs.routed_def }}
+write_db {{ ckpt_dir }}/{{ design }}.global_route.db
+exit

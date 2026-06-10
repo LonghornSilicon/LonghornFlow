@@ -1,0 +1,15 @@
+; recipes/pegasus/drc.rsf.j2 — Pegasus signoff DRC run-spec
+drc_run_dir              .
+drc_results_file         reports/drc_results.db
+drc_summary_report       reports/drc.rpt
+layout_path              {{ inputs.gds }}
+layout_primary           {{ top }}
+layout_format            gdsii
+
+rules_file               {{ tech.drc_rules }}
+multi_cpu                {{ threads }}
+
+; The summary report ends with the canonical line parsed by the pegasus adapter:
+;   Total DRC results : <n>
+report_summary           total_line "Total DRC results"
+copy_report              reports/drc.rpt {{ outputs.drc_report }}

@@ -1,8 +1,8 @@
-# Example design (PLAN.md §6.2) — a small synthesizable block targeting the open sky130hd PDK.
+# Example design (PLAN.md §6.2) — a small synthesizable block targeting the Cadence Generic PDK.
 extends: ../_template.yml
 name: example_core
 top_module: example_core
-technology: sky130hd
+technology: gpdk045
 flow: rtl2gds
 
 rtl_sources:
@@ -17,8 +17,8 @@ params:
   util_target: 0.65
 
 default_scenarios:
-  - tt_025C_1v80.func.setup
-  - ss_100C_1v60.func.setup
+  - tt_025C_1v10.func.setup
+  - ss_125C_0v90.func.setup
 
 owners: [example]
-tags: [demo, opensource]
+tags: [demo]

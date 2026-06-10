@@ -1,0 +1,18 @@
+; recipes/pegasus/lvs.rsf.j2 — Pegasus signoff LVS run-spec
+lvs_run_dir              .
+lvs_report_file          reports/lvs.rpt
+layout_path              {{ inputs.gds }}
+layout_primary           {{ top }}
+layout_format            gdsii
+
+schematic_path           {{ inputs.routed_netlist }}
+schematic_primary        {{ top }}
+schematic_format         verilog
+
+rules_file               {{ tech.lvs_rules }}
+multi_cpu                {{ threads }}
+
+; The report ends with the canonical line parsed by the pegasus adapter:
+;   LVS comparison result : CORRECT | INCORRECT
+report_summary           comparison_line "LVS comparison result"
+copy_report              reports/lvs.rpt {{ outputs.lvs_report }}

@@ -1,0 +1,16 @@
+{# recipes/innovus/antenna.tcl.j2 — NanoRoute antenna repair (diode insertion / layer hopping) #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.routed_def) }}
+
+set_db route_design_antenna_diode_insertion true
+set_db route_design_antenna_cell_name {{ params.antenna_diode | default('ANTENNA') }}
+route_design -nanoroute_repair_antenna
+
+check_antenna > reports/antenna_native.rpt
+set fh [open reports/antenna.rpt w]
+puts $fh "Antenna violations : [get_db route_antenna_violation_count]"
+close $fh
+
+write_def {{ outputs.routed_def }}
+write_db {{ ckpt_dir }}/{{ design }}.antenna.db
+exit

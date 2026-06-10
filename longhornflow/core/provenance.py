@@ -1,14 +1,14 @@
 """Provenance & content hashing (PLAN.md §9, §10).
 
-In M0 only the config hash is implemented — the spine on which incremental rebuild and
-reproducibility are the *same* mechanism (PLAN.md §10.1). The full per-stage fingerprint
-(inputs ⊕ config ⊕ recipe ⊕ tool ⊕ tech ⊕ scenarios) lands with the execution plane in M1.
+The per-stage fingerprint (inputs ⊕ config ⊕ recipe ⊕ tool ⊕ tech ⊕ scenarios) is the spine on
+which incremental rebuild and reproducibility are the *same* mechanism (PLAN.md §10.1).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
 
@@ -31,3 +31,37 @@ def config_hash(merged: dict[str, Any]) -> str:
 def short(h: str, n: int = 8) -> str:
     """Short form of a hex hash (strips any prefix)."""
     return h.split(":")[-1][:n]
+
+
+def file_sha256(path: Path) -> str:
+    """Streaming SHA-256 of a file's content."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stage_fingerprint(
+    *,
+    stage_cfg: dict[str, Any],
+    input_hashes: dict[str, str],
+    recipe_hash: str,
+    tool_pin: str,
+    tech_hash: str,
+    scenario_names: list[str],
+    adapter: str,
+) -> str:
+    """The incremental/reproducibility key (PLAN.md §10.1):
+    H(consumed artifacts ⊕ stage config subtree ⊕ recipe ⊕ tool pin ⊕ tech ⊕ scenarios)."""
+    return hash_obj(
+        {
+            "adapter": adapter,
+            "inputs": dict(sorted(input_hashes.items())),
+            "recipe": recipe_hash,
+            "scenarios": sorted(scenario_names),
+            "stage_cfg": stage_cfg,
+            "tech": tech_hash,
+            "tool": tool_pin,
+        }
+    )

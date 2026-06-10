@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "longhornflow"
 version = "0.1.0"
-description = "An open, production-grade physical-design platform: RTL → GDSII → tapeout, built from modular OpenROAD-style engines with one CLI, reproducible runs, and tool/PDK abstraction."
+description = "A Cadence-native, production-grade physical-design platform: RTL → GDSII → tapeout, built from modular per-engine adapters over the Cadence toolchain with one CLI, reproducible runs, and PDK abstraction."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "LonghornFlow contributors" }]
-keywords = ["eda", "asic", "physical-design", "openroad", "rtl2gds", "vlsi", "cad"]
+keywords = ["eda", "asic", "physical-design", "cadence", "rtl2gds", "vlsi", "cad"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
@@ -46,6 +46,7 @@ packages = ["longhornflow"]
 include = [
   "longhornflow",
   "flows",
+  "recipes",
   "tech",
   "designs",
   "profiles",

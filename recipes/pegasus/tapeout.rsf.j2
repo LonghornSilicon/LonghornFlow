@@ -1,0 +1,18 @@
+; recipes/pegasus/tapeout.rsf.j2 — final GDS merge + seal for tapeout (PLAN.md §4.1)
+; Gated on clean DRC ({{ inputs.drc_report }}), clean LVS ({{ inputs.lvs_report }}),
+; and signoff timing ({{ inputs.timing_report }}) by the flow DAG — this stage only merges.
+merge_run_dir            .
+layout_path              {{ inputs.gds }}
+layout_primary           {{ top }}
+layout_format            gdsii
+
+{% if tech.fill_rules -%}
+fill_rules_file          {{ tech.fill_rules }}
+{%- endif %}
+{% if tech.layer_map -%}
+layer_map_file           {{ tech.layer_map }}
+{%- endif %}
+
+merge_output             {{ outputs.gds }}
+merge_seal_cell          {{ params.seal_cell | default('SEAL_RING') }}
+multi_cpu                {{ threads }}

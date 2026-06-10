@@ -1,0 +1,17 @@
+{# recipes/innovus/io_place.tcl.j2 — pin placement (place_pin / edit_pin) #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.floorplan_def) }}
+
+{% if params.io_file is defined -%}
+read_io_file {{ params.io_file }}
+{%- else -%}
+edit_pin -fix_overlap 1 -spread_type center -unit track \
+    -side {Left Right} -layer { {{ params.io_layers | default('M4 M5') }} } \
+    -pin [get_db [get_db ports] .name]
+{%- endif %}
+
+check_pin_assignment > reports/io_place.rpt
+
+write_def {{ outputs.floorplan_def }}
+write_db {{ ckpt_dir }}/{{ design }}.io_place.db
+exit

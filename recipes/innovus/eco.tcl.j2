@@ -1,0 +1,15 @@
+{# recipes/innovus/eco.tcl.j2 — timing/DRC ECO: incremental opt + incremental route #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.routed_def) }}
+
+# Signoff timing feedback drives the ECO (PLAN.md §4.3); Tempus report consumed as advisory input.
+# inputs.timing_report = {{ inputs.timing_report }}
+
+opt_design -post_route -setup -hold
+route_design -eco
+
+{{ lib.timing_summary() }}
+
+write_def {{ outputs.routed_def }}
+write_db {{ ckpt_dir }}/{{ design }}.eco.db
+exit

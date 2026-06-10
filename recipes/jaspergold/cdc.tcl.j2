@@ -1,0 +1,15 @@
+{# recipes/jaspergold/cdc.tcl.j2 — JasperGold CDC structural analysis #}
+check_cdc -init
+
+analyze -sv09 -f {{ inputs.rtl_filelist }}
+elaborate -top {{ top }}
+
+{% if sdc %}check_cdc -sdc {{ sdc }}{% endif %}
+check_cdc -clock_domain -find
+check_cdc -pair -find
+check_cdc -scheme -find
+
+set fh [open reports/cdc.rpt w]
+puts $fh "CDC violations : [llength [check_cdc -list violations]]"
+close $fh
+exit

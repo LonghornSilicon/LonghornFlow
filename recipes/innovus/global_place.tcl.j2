@@ -1,0 +1,18 @@
+{# recipes/innovus/global_place.tcl.j2 — place_opt_design (GigaPlace), no clock opt yet #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.pdn_def) }}
+
+set_db place_global_uniform_density true
+set_db place_global_max_density {{ params.density | default(0.9) }}
+set_db design_flow_effort {{ params.effort | default('standard') }}
+
+place_opt_design -no_clock_opt \
+    -target_density {{ params.util_target | default(0.7) }}
+
+{{ lib.place_summary() }}
+{{ lib.area_summary() }}
+{{ lib.timing_summary() }}
+
+write_def {{ outputs.placed_def }}
+write_db {{ ckpt_dir }}/{{ design }}.global_place.db
+exit

@@ -1,0 +1,17 @@
+{# recipes/voltus/em.tcl.j2 — Voltus signal/power EM analysis #}
+set_multi_cpu_usage -local_cpu {{ threads }}
+
+read_physical -lef { {{ lefs | join(' ') }} }
+read_def {{ inputs.routed_def }}
+read_spef {{ inputs.spef }}
+
+set_pg_nets -net {{ params.power_net | default('VDD') }} -voltage {{ params.vdd | default(1.1) }}
+set_pg_nets -net {{ params.ground_net | default('VSS') }} -voltage 0.0
+
+set_power_analysis_mode -method static
+analyze_em -out_file reports/em_native
+
+set fh [open reports/em.rpt w]
+puts $fh "EM violations : [get_db em_violation_count]"
+close $fh
+exit

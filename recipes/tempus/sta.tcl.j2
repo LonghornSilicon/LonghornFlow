@@ -1,0 +1,30 @@
+{# recipes/tempus/sta.tcl.j2 — Tempus signoff STA over routed netlist + SPEF #}
+set_multi_cpu_usage -local_cpu {{ threads }}
+
+{% for lib in libs -%}
+read_libs {{ lib }}
+{% endfor -%}
+read_netlist {{ inputs.routed_netlist }} -top {{ top }}
+init_design
+read_spef {{ inputs.spef }}
+{% if sdc %}read_sdc {{ inputs.sdc | default(sdc) }}{% endif %}
+
+set_analysis_view -setup default -hold default
+update_timing -full
+
+report_timing -nworst 50 -path_type full_clock > reports/timing_paths.rpt
+report_constraint -all_violators >> reports/timing_paths.rpt
+
+# Canonical-metric summary (parsed by the tempus adapter — keep formats stable).
+set fh [open reports/timing.rpt w]
+puts $fh "WNS : [format %.4f [get_db timing_analysis_wns_max]] ns"
+puts $fh "TNS : [format %.4f [get_db timing_analysis_tns_max]] ns"
+puts $fh "WHS : [format %.4f [get_db timing_analysis_wns_min]] ns"
+puts $fh "THS : [format %.4f [get_db timing_analysis_tns_min]] ns"
+puts $fh "Failing endpoints : [get_db timing_analysis_failing_endpoint_count]"
+puts $fh "MCMM WNS : [format %.4f [get_db timing_analysis_mcmm_wns]] ns"
+close $fh
+
+# The published signoff timing report is the canonical summary + worst paths.
+exec cp reports/timing.rpt {{ outputs.timing_report }}
+exit

@@ -4,8 +4,8 @@ Supports both the flag form (`lhsflow --design d --from synth --to route`) and t
 (`lhsflow run --design d --from synth --to route`); both resolve to the same RunRequest. Global
 flags (--workspace/--site/--json/--dry-run/-v/-q) are accepted anywhere on the line.
 
-M0 implements: version, doctor, tech (list/show/check), config show, list, and run/stage/resume in
-`--dry-run` (DAG compile + plan). Execution, metrics extraction, reporting, and compare land in M1+.
+Implemented: version, doctor, tech (list/show/check), config show, list, run/stage/resume
+(execution + --dry-run planning), and per-stage `metrics`. Reporting/compare/reproduce land in M2+.
 """
 
 from __future__ import annotations
@@ -36,10 +36,9 @@ COMMANDS = {
     "tech", "regress", "config", "version",
 }
 
-# Stubs whose behavior depends on the execution plane (M1+).
+# Stubs that land in M2+.
 _NOT_IMPL = {
     "import": "RTL import",
-    "metrics": "per-stage QoR extraction",
     "report": "QoR reporting",
     "compare": "run comparison",
     "show": "run/stage/checkpoint inspection",
@@ -138,7 +137,7 @@ def normalize(rest: list[str]) -> list[str]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="lhsflow",
-        description="LonghornFlow — open physical-design platform (RTL → GDSII).",
+        description="LonghornFlow — Cadence-native physical-design platform (RTL → GDSII).",
     )
     p.add_argument("--version", action="version", version=f"lhsflow {__version__}")
     sub = p.add_subparsers(dest="command")
@@ -150,7 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--set", action="append", default=[], metavar="k=v",
                         help="config override (repeatable)")
 
-    sp_run = sub.add_parser("run", help="run a stage range (M0: --dry-run only)")
+    sp_run = sub.add_parser("run", help="run a stage range")
     design_args(sp_run)
     sp_run.add_argument("--from", dest="from_", help="start stage")
     sp_run.add_argument("--to", help="end stage")
@@ -159,13 +158,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp_run.add_argument("--checkpoint", help="force a checkpoint at this stage")
     sp_run.add_argument("--label", help="human label for the run")
 
-    sp_stage = sub.add_parser("stage", help="run exactly one stage (M0: --dry-run only)")
+    sp_stage = sub.add_parser("stage", help="run exactly one stage")
     design_args(sp_stage)
     sp_stage.add_argument("stage", help="stage name")
 
-    sp_resume = sub.add_parser("resume", help="resume a run (M0: --dry-run only)")
+    sp_resume = sub.add_parser("resume", help="resume a run")
     design_args(sp_resume)
     sp_resume.add_argument("stage", help="stage to resume at")
+
+    sp_metrics = sub.add_parser("metrics", help="per-stage canonical QoR extraction")
+    sp_metrics.add_argument("--design", "-d", required=True, help="design name")
+    sp_metrics.add_argument("--stage", help="stage name (omit with --all-stages)")
+    sp_metrics.add_argument("--all-stages", action="store_true")
+    sp_metrics.add_argument("--run", help="run id (default: latest run)")
+    sp_metrics.add_argument("--keys", help="comma-separated canonical keys to select")
 
     sp_cfg = sub.add_parser("config", help="config introspection")
     cfg_sub = sp_cfg.add_subparsers(dest="config_cmd")
@@ -248,10 +254,18 @@ def cmd_doctor(g: dict, args) -> int:
     checks.append(("flows discovered",
                    "OK" if flows else "WARN", ", ".join(flows) or "none"))
 
-    # optional open-source tools (informational; not required in M0)
-    for tool in ("yosys", "openroad", "klayout", "magic", "netgen"):
+    # Cadence tools (informational; not required in M0). On the chamber these resolve via
+    # `module load <pin>` (autofs), so "not on PATH" before a module load is expected — the
+    # executor wrapper does the real load-then-test check at submit time (PLAN.md §7.2, §9.4).
+    for tool in ("genus", "innovus", "tempus", "voltus", "pegasus", "xrun"):
         path = shutil.which(tool)
-        checks.append((f"tool: {tool}", "OK" if path else "WARN", path or "not on PATH (optional)"))
+        checks.append((f"tool: {tool}", "OK" if path else "WARN",
+                       path or "not on PATH (module load <pin> resolves it on the chamber)"))
+
+    # Cadence license environment (informational)
+    lic = os.environ.get("CDS_LIC_FILE") or os.environ.get("LM_LICENSE_FILE")
+    checks.append(("license env (CDS_LIC_FILE/LM_LICENSE_FILE)",
+                   "OK" if lic else "WARN", lic or "unset (license-gated stages would wait)"))
 
     # X11 (informational)
     checks.append(("X11 $DISPLAY", "OK" if os.environ.get("DISPLAY") else "WARN",
@@ -402,20 +416,82 @@ def _print_plan(plan, g: dict) -> None:
             st = plan.graph.stages[name]
             needs = ", ".join(st.needs) or "—"
             print(f"    wave {i}: {name:<16} adapter={st.adapter:<10} needs=[{needs}]")
-    print()
-    print(_c("  M0: dry-run only — execution plane lands in M1.", "33"))
 
 
 def cmd_run(g: dict, args) -> int:
     proj = Project.open(g["workspace"], site=g["site"])
+    design = proj.design(args.design)
     req = _run_request_from(args, g)
-    plan = proj.design(args.design).plan(req)
-    if not req.dry_run:
-        print(_c("[M0] execution plane is not implemented yet.", "33"), file=sys.stderr)
-        print("     Re-run with --dry-run to compile and inspect the stage DAG.", file=sys.stderr)
-        _print_plan(plan, g)
-        return EXIT_NOTIMPL
-    _print_plan(plan, g)
+    if req.dry_run:
+        _print_plan(design.plan(req), g)
+        return EXIT_OK
+    handle = design.run(req, console=print)
+    if g["json"]:
+        emit_json({
+            "run_id": handle.run_id, "state": handle.state.value,
+            "exit_code": handle.exit_code,
+            "stages": handle._outcome.stage_states,
+        })
+    else:
+        color = "32" if handle.exit_code == 0 else "31"
+        print()
+        print(_c(f"run {handle.run_id}: {handle.state.value.upper()}", color)
+              + f"  (work area: {handle.work_root / args.design})")
+        if handle.exit_code == EXIT_QOR:
+            print(_c("  QoR check failure — see check results above.", "31"))
+    return handle.exit_code
+
+
+def cmd_metrics(g: dict, args) -> int:
+    proj = Project.open(g["workspace"], site=g["site"])
+    if not args.stage and not args.all_stages:
+        print("usage: lhsflow metrics --design D --stage S | --all-stages", file=sys.stderr)
+        return EXIT_CONFIG
+    from longhornflow.store.db import open_db
+
+    db = open_db(proj.db_path)
+    try:
+        run_id = args.run
+        if not run_id:
+            row = db.conn.execute(
+                "SELECT run_id FROM run WHERE design=? ORDER BY started_utc DESC LIMIT 1",
+                (args.design,),
+            ).fetchone()
+            if not row:
+                print(f"no runs recorded for design '{args.design}'", file=sys.stderr)
+                return EXIT_FLOW
+            run_id = row["run_id"]
+        sql = (
+            "SELECT si.stage, m.key, m.value, m.value_str, m.unit, m.direction, m.source "
+            "FROM stage_instance si JOIN metric m ON m.stage_id = si.id "
+            "WHERE si.run_id = ?"
+        )
+        params: list = [run_id]
+        if args.stage:
+            sql += " AND si.stage = ?"
+            params.append(args.stage)
+        sql += " ORDER BY si.stage, m.key"
+        rows = db.conn.execute(sql, params).fetchall()
+    finally:
+        db.close()
+    keys = set(args.keys.split(",")) if args.keys else None
+    rows = [r for r in rows if keys is None or r["key"] in keys]
+    if g["json"]:
+        emit_json([dict(r) for r in rows])
+        return EXIT_OK
+    if not rows:
+        print(f"(no metrics for run {run_id}"
+              + (f", stage {args.stage})" if args.stage else ")"))
+        return EXIT_OK
+    print(_c(f"metrics — design '{args.design}'  run {run_id}", "1"))
+    cur_stage = None
+    for r in rows:
+        if r["stage"] != cur_stage:
+            cur_stage = r["stage"]
+            print(_c(f"  {cur_stage}", "36"))
+        val = r["value_str"] if r["value"] is None else f"{r['value']:g}"
+        unit = f" {r['unit']}" if r["unit"] else ""
+        print(f"    {r['key']:<28} {val:>14}{unit}   [{r['source']}]")
     return EXIT_OK
 
 
@@ -465,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
         "run": cmd_run,
         "stage": cmd_run,
         "resume": cmd_run,
+        "metrics": cmd_metrics,
     }
     handler = handlers.get(args.command, cmd_notimpl)
 

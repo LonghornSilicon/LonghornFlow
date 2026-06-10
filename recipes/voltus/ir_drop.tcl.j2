@@ -1,0 +1,28 @@
+{# recipes/voltus/ir_drop.tcl.j2 — Voltus power-grid static + dynamic IR analysis #}
+set_multi_cpu_usage -local_cpu {{ threads }}
+
+read_physical -lef { {{ lefs | join(' ') }} }
+read_def {{ inputs.routed_def }}
+read_spef {{ inputs.spef }}
+
+set_pg_nets -net {{ params.power_net | default('VDD') }} -voltage {{ params.vdd | default(1.1) }}
+set_pg_nets -net {{ params.ground_net | default('VSS') }} -voltage 0.0
+
+set_power_analysis_mode -method static
+report_power -out_file reports/power.rpt
+analyze_power_grid -out_file reports/ir_static
+
+set_power_analysis_mode -method dynamic_vectorless
+analyze_power_grid -out_file reports/ir_dynamic
+
+# Canonical-metric summary (parsed by the voltus adapter).
+set fh [open reports/ir.rpt w]
+puts $fh "Worst static IR drop : [format %.2f [get_db power_grid_worst_static_ir]] mV"
+puts $fh "Worst dynamic IR drop : [format %.2f [get_db power_grid_worst_dynamic_ir]] mV"
+close $fh
+set fh [open reports/power.rpt a]
+puts $fh "Total power : [format %.4f [get_db power_total]] mW"
+close $fh
+
+exec cp reports/ir.rpt {{ outputs.ir_map }}
+exit

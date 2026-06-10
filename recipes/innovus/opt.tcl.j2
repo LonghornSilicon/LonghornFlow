@@ -1,0 +1,14 @@
+{# recipes/innovus/opt.tcl.j2 — pre-CTS resize/optimization (opt_design -pre_cts) #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.placed_def) }}
+
+set_db opt_effort {{ params.effort | default('high') }}
+opt_design -pre_cts
+
+{{ lib.timing_summary() }}
+{{ lib.area_summary() }}
+
+write_def {{ outputs.placed_def }}
+write_netlist {{ outputs.placed_netlist }}
+write_db {{ ckpt_dir }}/{{ design }}.opt.db
+exit

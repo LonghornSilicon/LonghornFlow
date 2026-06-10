@@ -1,0 +1,21 @@
+{# recipes/innovus/cts.tcl.j2 — CCOpt clock tree synthesis (ccopt_design) #}
+{% import "innovus/_lib.j2" as lib with context %}
+{{ lib.restore(inputs.placed_def) }}
+
+set_db cts_target_skew {{ params.cts_target_skew_ns | default(0.05) }}
+set_db cts_target_max_transition_time {{ params.cts_max_tran_ns | default(0.1) }}
+create_clock_tree_spec
+ccopt_design
+
+report_clock_trees > reports/cts.rpt
+set fh [open reports/cts.rpt a]
+puts $fh "Global skew : [format %.4f [get_db cts_clock_tree_skew]] ns"
+puts $fh "Max insertion delay : [format %.4f [get_db cts_clock_tree_latency_max]] ns"
+puts $fh "Clock buffers inserted : [get_db cts_buffer_count]"
+puts $fh "Clock tree power : [format %.4f [get_db cts_clock_tree_power]] mW"
+close $fh
+{{ lib.timing_summary() }}
+
+write_def {{ outputs.cts_def }}
+write_db {{ ckpt_dir }}/{{ design }}.cts.db
+exit
