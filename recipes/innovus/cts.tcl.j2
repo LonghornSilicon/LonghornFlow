@@ -9,10 +9,10 @@ ccopt_design
 
 report_clock_trees > reports/cts.rpt
 set fh [open reports/cts.rpt a]
-puts $fh "Global skew : [format %.4f [get_db cts_clock_tree_skew]] ns"
-puts $fh "Max insertion delay : [format %.4f [get_db cts_clock_tree_latency_max]] ns"
-puts $fh "Clock buffers inserted : [get_db cts_buffer_count]"
-puts $fh "Clock tree power : [format %.4f [get_db cts_clock_tree_power]] mW"
+catch { puts $fh "Global skew : [format %.4f [get_db cts_clock_tree_skew]] ns" }
+catch { puts $fh "Max insertion delay : [format %.4f [get_db cts_clock_tree_latency_max]] ns" }
+catch { puts $fh "Clock buffers inserted : [get_db cts_buffer_count]" }
+catch { puts $fh "Clock tree power : [format %.4f [get_db cts_clock_tree_power]] mW" }
 close $fh
 {{ lib.timing_summary() }}
 

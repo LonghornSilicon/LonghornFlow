@@ -1,11 +1,22 @@
-{# recipes/genus/lint.tcl.j2 — RTL lint via Genus HAL elaboration checks #}
-set_db max_cpus_per_server {{ threads }}
-set_db hdl_track_filename_row_col true
-set_db lp_insert_clock_gating false
+{# recipes/genus/lint.tcl.j2 — RTL elaboration + lint via Genus HAL (`check_design`).
+   Errors in `check_design` do not abort synthesis on their own; we count violations and emit a
+   single canonical key (`lint.violations`) so this stage can gate later if a check is added. #}
+
+set_db / .max_cpus_per_server {{ threads }}
+set_db / .hdl_track_filename_row_col true
+set_db / .lp_insert_clock_gating false
 
 read_hdl -f {{ inputs.rtl_filelist }}
 elaborate {{ top }}
 
-check_design -all > reports/lint.rpt
-report_messages   >> reports/lint.rpt
+check_design -all                 > reports/lint.rpt
+report_messages                   >> reports/lint.rpt
+
+# Canonical-key summary so a future flow can gate on it.
+set fh [open reports/lint.summary w]
+catch {
+    set viol [llength [get_db [get_db design_messages] -if {.severity == "error"}]]
+    puts $fh "Lint violations : $viol"
+}
+close $fh
 exit

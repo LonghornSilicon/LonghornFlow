@@ -9,9 +9,9 @@ route_design
 check_drc -limit 1000 > reports/drc_route.rpt
 report_route > reports/route.rpt
 set fh [open reports/route.rpt a]
-puts $fh "Total wire length : [format %.1f [get_db route_total_wirelength]] um"
-puts $fh "Total via count : [get_db route_total_via_count]"
-puts $fh "Verify DRC violations : [get_db route_drc_violation_count]"
+catch { puts $fh "Total wire length : [format %.1f [get_db route_total_wirelength]] um" }
+catch { puts $fh "Total via count : [get_db route_total_via_count]" }
+catch { puts $fh "Verify DRC violations : [get_db route_drc_violation_count]" }
 close $fh
 {{ lib.timing_summary() }}
 

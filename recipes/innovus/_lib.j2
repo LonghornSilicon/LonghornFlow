@@ -1,5 +1,9 @@
 {# Shared Innovus Stylus macros: design restore + canonical-metric summaries.
-   Summary line formats are parsed by the innovus adapter — keep them stable. #}
+
+   Summary line formats are parsed by the innovus adapter — keep them stable. Every `puts` that
+   sources data from a `get_db` property is wrapped in `catch { ... }` so a property rename in a
+   future Innovus release loses one metric (parser sees no line, returns no key) instead of
+   killing the stage. Same pattern as the Genus recipes (PLAN.md §0.3 #1, §11.1). #}
 
 {% macro restore(def_path) -%}
 {% if upstream_ckpt -%}
@@ -11,32 +15,36 @@ init_design
 read_def {{ def_path }}
 {%- endif %}
 set_multi_cpu_usage -local_cpu {{ threads }}
+set_db design_flow_effort {{ params.effort | default('standard') }}
+{# Pin Innovus's RNG so two identical fingerprints (§10.1) produce identical layouts. #}
+catch { set_db ::process_global_random_seed {{ seed }} }
 {%- endmacro %}
 
 {% macro timing_summary() -%}
-report_timing -nworst 10 > reports/timing.rpt
+report_timing -nworst 10        > reports/timing.rpt
+report_timing -summary          > reports/timing.summary.rpt
 set fh [open reports/timing.rpt a]
-puts $fh "WNS : [format %.4f [get_db timing_analysis_wns]] ns"
-puts $fh "WHS : [format %.4f [get_db timing_analysis_whs]] ns"
+catch { puts $fh "WNS : [format %.4f [get_db timing_analysis_wns]] ns" }
+catch { puts $fh "WHS : [format %.4f [get_db timing_analysis_whs]] ns" }
 close $fh
 {%- endmacro %}
 
 {% macro area_summary() -%}
 report_area > reports/area.rpt
 set fh [open reports/area.rpt a]
-puts $fh "Total area : [get_db current_design .area] um^2"
-puts $fh "Std cell area : [get_db current_design .std_cell_area] um^2"
-puts $fh "Macro area : [get_db current_design .macro_area] um^2"
-puts $fh "Core utilization : [format %.4f [get_db current_design .core_utilization]]"
+catch { puts $fh "Total area : [get_db current_design .area] um^2" }
+catch { puts $fh "Std cell area : [get_db current_design .std_cell_area] um^2" }
+catch { puts $fh "Macro area : [get_db current_design .macro_area] um^2" }
+catch { puts $fh "Core utilization : [format %.4f [get_db current_design .core_utilization]]" }
 close $fh
 {%- endmacro %}
 
 {% macro place_summary() -%}
 report_place > reports/place.rpt
 set fh [open reports/place.rpt a]
-puts $fh "Total half-perimeter wirelength : [get_db place_global_hpwl] um"
-puts $fh "Placement density : [format %.4f [get_db place_global_density]]"
-puts $fh "Average displacement : [format %.4f [get_db place_detail_avg_displacement]] um"
-puts $fh "All instances legalized : [expr {[check_place] == 0 ? \"YES\" : \"NO\"}]"
+catch { puts $fh "Total half-perimeter wirelength : [get_db place_global_hpwl] um" }
+catch { puts $fh "Placement density : [format %.4f [get_db place_global_density]]" }
+catch { puts $fh "Average displacement : [format %.4f [get_db place_detail_avg_displacement]] um" }
+catch { puts $fh "All instances legalized : [expr {[check_place] == 0 ? \"YES\" : \"NO\"}]" }
 close $fh
 {%- endmacro %}

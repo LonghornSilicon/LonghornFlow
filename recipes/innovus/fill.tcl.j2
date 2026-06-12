@@ -9,8 +9,8 @@ add_metal_fill -layers { {{ params.fill_layers | default('M1 M2 M3 M4 M5 M6') }}
 
 verify_density > reports/density_native.rpt
 set fh [open reports/density.rpt w]
-puts $fh "Min metal density : [format %.4f [get_db verify_density_min]]"
-puts $fh "Max metal density : [format %.4f [get_db verify_density_max]]"
+catch { puts $fh "Min metal density : [format %.4f [get_db verify_density_min]]" }
+catch { puts $fh "Max metal density : [format %.4f [get_db verify_density_max]]" }
 close $fh
 
 write_stream {{ outputs.gds }} \

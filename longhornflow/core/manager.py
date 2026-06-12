@@ -29,7 +29,7 @@ from longhornflow.core.models import (
     StageRange,
     StageState,
 )
-from longhornflow.exec import LocalExecutor, StageJob
+from longhornflow.exec import LocalExecutor, StageJob, chamber_shell_for
 from longhornflow.store.artifacts import RunStore, utc_now
 from longhornflow.store.db import Database
 
@@ -307,7 +307,15 @@ class FlowManager:
                          f"running explicit mock (tool_version={ctx.tool_pin})")
         else:
             script = ctx.scripts_dir / Path(ctx.recipe).name.removesuffix(".j2")
-            argv = adapter.command(ctx, script)
+            inner = adapter.command(ctx, script)
+            shell = chamber_shell_for(
+                self.cfg.site,
+                module_pin=self.module_pins.get(adapter.name, adapter.default_pin),
+                binary=adapter.binary,
+                workdir=ctx.rundir,
+            )
+            argv = shell.wrap_argv(inner)
+            self.console(f"  [EXEC] {ctx.stage:<16} {shell.describe()}")
         return StageJob(
             design=ctx.design, stage=ctx.stage, run_id=run_id,
             argv=argv, rundir=ctx.rundir, logfile=logfile, env=env,

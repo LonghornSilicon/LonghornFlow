@@ -1,42 +1,79 @@
-{# recipes/genus/synth.tcl.j2 — Genus Stylus Common UI: read_hdl → elaborate → syn_generic/map/opt #}
-set_db max_cpus_per_server {{ threads }}
-set_db information_level 7
+{# recipes/genus/synth.tcl.j2 — Genus Stylus Common UI: read_hdl → elaborate → syn_generic/map/opt.
+   The canonical-summary block at the bottom is the parser's source of truth and must keep these
+   exact line formats — every line is `catch`-guarded so a single property rename in a new Genus
+   release loses one metric, not the whole run. Human-facing reports (timing/area/gates/power/qor)
+   are written alongside for inspection. #}
 
-{% for lib in libs -%}
-read_libs {{ lib }}
-{% endfor -%}
+set_db / .max_cpus_per_server {{ threads }}
+set_db / .information_level 7
+set_db / .auto_super_thread true
+set_db / .lp_insert_clock_gating false
+
+# Reproducibility — pin Genus's RNG so two identical fingerprints produce identical netlists.
+set_db / .seed {{ seed }}
+
+# ── physical & logical libs (LEF first so floorplan-aware synthesis can use them) ──
 {% if lefs -%}
 read_physical -lef { {{ lefs | join(' ') }} }
-{% endif %}
+{%- endif %}
+{% for lib in libs -%}
+read_libs {{ lib }}
+{% endfor %}
+
+# ── design ────────────────────────────────────────────────────────────
+# `read_hdl -f <filelist>` cleanly handles multi-file Verilog/SystemVerilog with `include` paths.
 read_hdl -f {{ inputs.rtl_filelist }}
 elaborate {{ top }}
-{% if sdc %}read_sdc {{ sdc }}{% endif %}
 
+{% if sdc -%}
+read_sdc {{ sdc }}
+{%- else -%}
+# No SDC supplied — drop a default 1 GHz clock so syn_generic does not stall waiting for one.
+create_clock -name virtual_clk -period 1.0
+{%- endif %}
+
+# Quick design-rule sanity (writes warnings; non-fatal — `-abort_on_error` only fires on errors).
+check_design -all > reports/check_design.rpt
+
+# ── synthesis ────────────────────────────────────────────────────────
 syn_generic
 syn_map
 syn_opt
 
-report_timing -nworst 10 > reports/timing.rpt
-report_area              > reports/area.rpt
-report_power             > reports/power.rpt
-report_gates             > reports/gates.rpt
+# ── canonical reports (humans) ───────────────────────────────────────
+report_timing -nworst 10        > reports/timing.rpt
+report_timing -summary          > reports/timing.summary.rpt
+report_area                     > reports/area.rpt
+report_gates                    > reports/gates.rpt
+report_power                    > reports/power.rpt
+report_qor                      > reports/qor.rpt
 
-# Canonical-metric summary lines (parsed by the genus adapter — keep formats stable).
-set fh [open reports/timing.rpt a]
-puts $fh "Worst negative slack : [format %.4f [expr [get_db [get_db timing_paths -max_paths 1] .slack] / 1000.0]] ns"
-puts $fh "Total negative slack : [format %.4f [expr [get_db design:{{ top }} .tns] / 1000.0]] ns"
-close $fh
-set fh [open reports/area.rpt a]
-puts $fh "Total cell area : [get_db design:{{ top }} .area] um^2"
-close $fh
-set fh [open reports/gates.rpt a]
-puts $fh "Total instances : [llength [get_db insts]]"
-close $fh
-set fh [open reports/power.rpt a]
-puts $fh "Total power : [format %.4f [get_db design:{{ top }} .power_total]] mW"
-puts $fh "Leakage power : [format %.4f [get_db design:{{ top }} .power_leakage]] mW"
+# ── canonical-key summary (parser's source of truth — keep formats stable) ──
+# Each line is `catch`-guarded: a single failing get_db drops one metric, not the run.
+set fh [open reports/synth.summary w]
+catch { puts $fh "Total cell area : [get_db current_design .area] um^2" }
+catch { puts $fh "Total instances : [llength [get_db insts]]" }
+catch {
+    set wns_ps 0.0
+    foreach grp [get_db path_groups] {
+        set s [get_db $grp .wns]
+        if {[string is double -strict $s] && $s < $wns_ps} { set wns_ps $s }
+    }
+    puts $fh "Worst negative slack : [format %.4f [expr {$wns_ps / 1000.0}]] ns"
+}
+catch {
+    set tns_ps 0.0
+    foreach grp [get_db path_groups] {
+        set t [get_db $grp .tns]
+        if {[string is double -strict $t]} { set tns_ps [expr {$tns_ps + $t}] }
+    }
+    puts $fh "Total negative slack : [format %.4f [expr {$tns_ps / 1000.0}]] ns"
+}
+catch { puts $fh "Total power : [format %.4f [get_db current_design .power_total]] mW" }
+catch { puts $fh "Leakage power : [format %.4f [get_db current_design .power_leakage]] mW" }
 close $fh
 
+# ── handoff ──────────────────────────────────────────────────────────
 write_hdl > {{ outputs.mapped_netlist }}
 write_db {{ ckpt_dir }}/{{ design }}.synth.db
 exit

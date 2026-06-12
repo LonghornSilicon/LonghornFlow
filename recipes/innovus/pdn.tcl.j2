@@ -17,10 +17,10 @@ route_special -connect core_pin -nets $pg_nets
 # Early PG health (parsed): static IR estimate + metal density floor.
 report_power_grid > reports/power_grid.rpt
 set fh [open reports/power_grid.rpt a]
-puts $fh "Worst static IR drop : [format %.2f [get_db power_grid_worst_ir_drop]] mV"
+catch { puts $fh "Worst static IR drop : [format %.2f [get_db power_grid_worst_ir_drop]] mV" }
 close $fh
 set fh [open reports/density.rpt w]
-puts $fh "Min metal density : [format %.4f [get_db verify_density_min]]"
+catch { puts $fh "Min metal density : [format %.4f [get_db verify_density_min]]" }
 close $fh
 
 write_def {{ outputs.pdn_def }}

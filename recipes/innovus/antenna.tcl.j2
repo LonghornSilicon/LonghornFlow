@@ -8,7 +8,7 @@ route_design -nanoroute_repair_antenna
 
 check_antenna > reports/antenna_native.rpt
 set fh [open reports/antenna.rpt w]
-puts $fh "Antenna violations : [get_db route_antenna_violation_count]"
+catch { puts $fh "Antenna violations : [get_db route_antenna_violation_count]" }
 close $fh
 
 write_def {{ outputs.routed_def }}
